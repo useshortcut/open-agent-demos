@@ -19,7 +19,7 @@ Here is our internal Triage Agent automatically calling [Devin Bridge](./devin-b
 | [Team Cop](./team-cop) | Workers, SQLite Durable Object | The same observer pattern in plain JavaScript. Comments when a story is created or started without a Team, with durable retries. |
 | [Devin Bridge](./devin-bridge) | Workers, Hono, SQLite Durable Objects | A third-party agent on agent sessions. Relays each Shortcut session to a Devin session: progress, questions, answers, follow-ups, and stop. |
 | [Claude Bridge](./claude-bridge) | Workers, Hono, SQLite Durable Objects | Devin Bridge's shared core on Claude Managed Agents. A general agent defined in `agent.json`: questions through an `ask_user` tool, and a stop that keeps the session. |
-| [OpenAI Bridge](./openai-bridge) | Workers, Hono, SQLite Durable Objects | The same agent-session bridge on Devin Bridge's shared core, relaying to the OpenAI Agents API. A stop cancels the turn and keeps the session. Not yet run against the live API. |
+| [OpenAI Bridge](./openai-bridge) | Workers, Hono, SQLite Durable Objects | The same agent-session bridge on Devin Bridge's shared core, relaying to the OpenAI Agents API. A stop cancels the turn and keeps the session. |
 
 ## Docs
 
