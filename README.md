@@ -40,7 +40,7 @@ Quote Agent implements all four steps. Start there.
 
 ## Contributing
 
-Each demo is self-contained in its own directory with its own README and dependencies. Keep them small and focused on one idea; the goal is to be readable end to end, not production-ready.
+Each demo is self-contained in its own directory with its own README and dependencies. Keep them small and focused on one idea, so each one reads end to end.
 
 CI runs each demo's tests, its TypeScript check where it has one, the [local Cloudflare runtime smoke tests](./runtime-tests/README.md), and a deploy dry run. Run `npm run test:runtime` inside a demo to exercise its real Worker configuration against a mock Shortcut API.
 
