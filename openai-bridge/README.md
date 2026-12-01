@@ -2,7 +2,7 @@
 
 A Cloudflare Worker that joins Shortcut's agent sessions to the [OpenAI Agents API](https://developers.openai.com/api/docs/guides/agents-api). When someone assigns the agent a story or epic, @-mentions it, or replies to it, Shortcut opens an agent session. The bridge starts an OpenAI agent session for it, shows the agent's progress in the session card, and posts the agent's answer, question, or failure as the turn's outcome. Replies in Shortcut go back to the same OpenAI session.
 
-**This bridge has not been run against the real Agents API.** Its tests run against a mock built from OpenAI's documentation and the `openai` package's type declarations. [Assumptions](#assumptions-where-the-docs-are-silent) lists every place where it relies on behavior the documentation does not state. A first live run should check each one.
+**This bridge has been run against the live Agents API.** Its automated tests run against a mock built from OpenAI's documentation and the `openai` package's type declarations. [Assumptions](#assumptions-where-the-docs-are-silent) lists every place where it relies on behavior the documentation does not state.
 
 It is a general agent. What the agent can do comes from the saved agent's configuration in OpenAI, which `agent.json` defines, and the bridge adds nothing to it. It uses one OpenAI API key and one saved agent for every connected workspace, so anyone who can mention it can direct that agent and spend on that project. It serves only the workspaces listed in `ALLOWED_WORKSPACE_IDS`. Shortcut shows an unapproved agent app to every workspace in your organization, so the list is what keeps other workspaces off your OpenAI project.
 
