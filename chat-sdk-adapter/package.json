@@ -1,0 +1,33 @@
+{
+  "name": "@shortcut/chat-sdk-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vercel Chat SDK adapter for Shortcut agent sessions",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc",
+    "pretest": "npm run build",
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "chat": "^4.45.0"
+  },
+  "dependencies": {
+    "@shortcut/client": "^3.6.0"
+  },
+  "devDependencies": {
+    "@chat-adapter/state-memory": "^4.45.0",
+    "@types/node": "^22.0.0",
+    "chat": "^4.45.0",
+    "typescript": "^7.0.2"
+  }
+}

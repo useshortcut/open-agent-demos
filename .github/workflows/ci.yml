@@ -39,6 +39,38 @@ jobs:
       - name: Validate deployment bundle (no upload)
         run: npx wrangler deploy --dry-run
 
+  node:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chat-sdk-adapter, mastra-agent]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            chat-sdk-adapter/package-lock.json
+            ${{ matrix.project }}/package-lock.json
+      - name: Build the adapter
+        if: matrix.project == 'mastra-agent'
+        working-directory: chat-sdk-adapter
+        run: npm ci && npm run build
+      - run: npm ci
+      - run: npm test
+      - name: Lint
+        run: |
+          npm ci --prefix ../lint
+          PATH="$PWD/../lint/node_modules/.bin:$PATH" oxlint -c ../.oxlintrc.json --type-aware --deny-warnings src
+      - name: Type check
+        run: npx tsc --noEmit
+
   lint-rules:
     name: lint rules
     runs-on: ubuntu-latest
