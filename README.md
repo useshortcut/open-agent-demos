@@ -20,6 +20,8 @@ Here is our internal Triage Agent automatically calling [Devin Bridge](./devin-b
 | [Devin Bridge](./devin-bridge) | Workers, Hono, SQLite Durable Objects | A third-party agent on agent sessions. Relays each Shortcut session to a Devin session: progress, questions, answers, follow-ups, and stop. |
 | [Claude Bridge](./claude-bridge) | Workers, Hono, SQLite Durable Objects | Devin Bridge's shared core on Claude Managed Agents. A general agent defined in `agent.json`: questions through an `ask_user` tool, and a stop that keeps the session. |
 | [OpenAI Bridge](./openai-bridge) | Workers, Hono, SQLite Durable Objects | The same agent-session bridge on Devin Bridge's shared core, relaying to the OpenAI Agents API. A stop cancels the turn and keeps the session. |
+| [Chat SDK Adapter](./chat-sdk-adapter) | Node, Vercel Chat SDK | Turns agent sessions into Chat SDK threads, so any Chat SDK bot can be a Shortcut agent. Each turn's last reply becomes its response. |
+| [Mastra Agent](./mastra-agent) | Node, Mastra, Chat SDK adapter | A Mastra agent in your own process, with tools from Shortcut's MCP server. |
 
 ## Docs
 
@@ -42,7 +44,7 @@ Quote Agent implements all four steps. Start there.
 
 Each demo is self-contained in its own directory with its own README and dependencies. Keep them small and focused on one idea, so each one reads end to end.
 
-CI runs each demo's tests, its TypeScript check where it has one, the [local Cloudflare runtime smoke tests](./runtime-tests/README.md), and a deploy dry run. Run `npm run test:runtime` inside a demo to exercise its real Worker configuration against a mock Shortcut API.
+CI runs each demo's tests, its TypeScript check where it has one, the [local Cloudflare runtime smoke tests](./runtime-tests/README.md), and a deploy dry run. The two Node projects, Chat SDK Adapter and Mastra Agent, get their tests, lint, and TypeScript check. Run `npm run test:runtime` inside a demo to exercise its real Worker configuration against a mock Shortcut API.
 
 ## License
 
