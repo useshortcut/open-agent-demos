@@ -1,0 +1,30 @@
+{
+  "name": "shortcut-mastra-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A Mastra agent on Shortcut agent sessions, through the Chat SDK adapter",
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch --import tsx src/server.ts",
+    "start": "node --env-file-if-exists=.env --import tsx src/server.ts",
+    "test": "node --import tsx --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.113",
+    "@hono/node-server": "^2.1.11",
+    "@mastra/core": "^1.86.0",
+    "@mastra/hono": "^1.7.28",
+    "@mastra/mcp": "^2.11.0",
+    "@mastra/memory": "^1.41.3",
+    "@shortcut/chat-sdk-adapter": "file:../chat-sdk-adapter",
+    "@shortcut/client": "^3.6.0",
+    "chat": "^4.45.0",
+    "hono": "^4.13.23",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2"
+  }
+}
