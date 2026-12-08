@@ -1,0 +1,96 @@
+# Slowpoke
+
+A Shortcut agent that comments on Stories that have been **in progress for four weeks or more**:
+
+> This Story has been in progress for 41 days, since Oct 28, 2026. If it's still moving, a quick update here helps; if it's stuck, consider splitting it or noting what's blocking it.
+
+It never changes the Story. The comment notifies the Story's followers, which include its owners and requester by default, so it mentions no one. For agents that react to webhooks, see [Team Cop](../team-cop) and [Estimate Guardian](../estimate-guardian). For the platform itself, see [docs/open-agents.md](../docs/open-agents.md).
+
+## How it works
+
+Time passing sends no webhook, so a Cloudflare Cron Trigger drives Slowpoke instead. It has no `/webhook` endpoint.
+
+- Once a day (`0 15 * * *`, 15:00 UTC) it searches each connected workspace for `is:started` Stories and reads every page of the results. Search has no operator for a start date, so Slowpoke filters the results itself.
+- A Story is in progress when it is started, not completed, and not archived. Its start is `started_at_override` when that is set, and `started_at` otherwise. A Story whose start is at least `STALE_AFTER_DAYS` days ago is stale. `STALE_AFTER_DAYS` is set in `wrangler.toml` and defaults to 28.
+- Each stale Story and start goes into a queue in a SQLite Durable Object. The search index can lag, so a Durable Object alarm re-reads each Story before acting. If the Story is finished, archived, deleted, or has a new start, Slowpoke drops it.
+- Slowpoke comments once per start. Before it posts, it reads every comment on the Story and looks for one it wrote at or after the start. The comments are the record. If the Story already has one, Slowpoke posts nothing. A failed comment scan never counts as "no comment".
+- If restarting a Story resets its start, the new start gets its own comment once it is stale. If not, the Story gets one comment in all.
+- One alarm handles at most ten Stories and schedules the rest. The Workers free plan allows 50 subrequests per invocation, and each Story takes up to three plus a possible token refresh.
+- A failed Story is retried up to five times with backoff, then kept in SQLite with no further alarms. A later sweep does not reset that cap.
+- If one workspace's search fails, Slowpoke logs the failure and leaves that workspace's queue unchanged. The other workspaces still run.
+- Slowpoke is TypeScript on one SQLite Durable Object, with no Hono and no KV. It uses `@shortcut/client` for API calls, pagination, and token refresh through its `refresh.run` callback.
+
+## Setup
+
+Requires Node 22.13 or newer and a Cloudflare account. From this directory:
+
+1. Install, log in, and deploy. Wrangler creates the Durable Object and the cron trigger on first deploy. There are no KV IDs to copy.
+
+   ```sh
+   npm ci
+   npx wrangler login
+   npm test
+   npm run deploy
+   ```
+
+   Note the URL that Wrangler prints, in the form `https://shortcut-slowpoke-agent.<your-subdomain>.workers.dev`.
+
+2. In Shortcut, open **Agents** in the sidebar and click **Add an agent** under **Agents Built By Your Organization**:
+
+   - **Name**: Slowpoke. **Handle**: `slowpoke`.
+   - **OAuth Scopes**: Read and Create Comments.
+   - **Capabilities**: none. Nobody needs to assign or mention Slowpoke.
+   - **Redirect URIs**: `https://<your-worker>.workers.dev/oauth/callback`
+   - **Webhook URL**: leave it empty. Slowpoke does not receive events, and activation does not need a webhook.
+
+   Keep the client ID and client secret for the next step.
+
+3. Push the secrets. Wrangler prompts for each value:
+
+   ```sh
+   npx wrangler secret put CLIENT_ID
+   npx wrangler secret put CLIENT_SECRET
+   npx wrangler secret put REDIRECT_URI
+   ```
+
+   `REDIRECT_URI` must match the redirect URI saved in Shortcut. Until all three are set, `/oauth/callback` returns 503 and the cron run is skipped.
+
+4. Click **Activate** under **Activation** on the agent app page. On the consent screen, allow Read and **Create and update story comments**.
+
+5. Run `npm run tail` and look for `Slowpoke connected` with `scopes: ['read', 'comment-write']`. `GET /` is only a health check. Workspace and queue details are in the logs.
+
+To change the threshold, edit `STALE_AFTER_DAYS` in `wrangler.toml` and deploy again. A value that is not a positive whole number makes Slowpoke log an error and skip the run.
+
+## Try it
+
+After you connect, Slowpoke comments on stale Stories at the next 15:00 UTC run. To run it sooner, change `crons` in `wrangler.toml` and deploy again, or run it locally as shown below.
+
+## Local development
+
+```sh
+cp .dev.vars.example .dev.vars   # fill in the app credentials and your tunnel's /oauth/callback URL
+npm run dev
+```
+
+`npm run dev` runs `wrangler dev --local --test-scheduled` on port 8787. Point a tunnel at it, register the tunnel's redirect URL on the agent app, and activate once. Then start a run:
+
+```sh
+curl "http://localhost:8787/__scheduled?cron=0+15+*+*+*"
+```
+
+Local Durable Object state in `.wrangler/` is separate from deployed state. Set `SHORTCUT_API_BASE` only when you deliberately test another environment.
+
+## Checks
+
+```sh
+npm test
+npx tsc --noEmit
+npm run test:runtime
+npm run deploy:check
+```
+
+The tests cover the stale rule and its threshold, the start override, one comment per start across runs and restarts, which existing comments count, search pagination and a failed page, Stories that change between the sweep and the alarm, the retry cap, the ten-Story batch, a bad `STALE_AFTER_DAYS`, token refresh, and the OAuth callback. `test:runtime` runs the real cron handler in local `workerd`. The deploy check bundles the Worker without publishing it.
+
+## Logging
+
+A failed API call is logged as `Shortcut API request rejected` with its method, endpoint path, status, and a provider error code when there is one. Bodies, query strings, tokens, and comment text are never logged. Each run logs `Slowpoke sweep` with the number of started and stale Stories per workspace.
