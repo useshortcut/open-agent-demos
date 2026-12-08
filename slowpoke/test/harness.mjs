@@ -181,7 +181,7 @@ export function setup(t, vars = {}) {
     return shortcut.handle(url, init);
   });
   const store = storage(db);
-  const env = { ...SECRETS, SHORTCUT_API_BASE: API, WARN_AFTER_DAYS: '21', CANCEL_AFTER_DAYS: '28', CANCEL_STATE_NAMES: 'Cancelled,Canceled,Finished', ...vars };
+  const env = { ...SECRETS, SHORTCUT_API_BASE: API, WARN_AFTER_DAYS: '21', CANCEL_AFTER_DAYS: '28', CANCEL_STATE_NAMES: 'Cancelled,Canceled', ...vars };
   let object = null;
   env.SLOWPOKE = { idFromName: (name) => name, get: () => (object ??= new mod.Slowpoke({ storage: store }, env)) };
   const h = {

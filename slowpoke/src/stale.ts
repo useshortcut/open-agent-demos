@@ -50,7 +50,7 @@ export function cancelState(states: WorkflowState[], names: string[]): WorkflowS
     const found = done.find((state) => state.name.trim().toLowerCase() === name.toLowerCase());
     if (found) return found;
   }
-  // No state by those names: the workflow's last done state, in board order.
+  // No state by those names: the furthest-right done state on the workflow's board.
   return done.at(-1) ?? null;
 }
 

@@ -187,7 +187,7 @@ it('takes Canceled by default, and never a matching state that is not a done sta
   assert.deepEqual(h.shortcut.moves.map((move) => move.stateId), [6002]);
 });
 
-it('with no state by those names, moves to Finished, else to the last done state in board order', async (t) => {
+it('with no state by those names, moves to the furthest-right done state, by board position', async (t) => {
   const h = await connected(t);
   // Listed out of board order: the position decides which done state is last.
   h.shortcut.workflows.set(600, [{ id: 6003, name: "Can't Reproduce", type: 'done', position: 6 }, { id: 6001, name: 'Doing', type: 'started', position: 1 },
@@ -198,9 +198,9 @@ it('with no state by those names, moves to Finished, else to the last done state
   await h.cron();
   await h.drain();
   assert.match(h.shortcut.postedOn(1)[0].text, /Slowpoke will move it to Can't Reproduce on/);
-  assert.match(h.shortcut.postedOn(2)[0].text, /Slowpoke will move it to Finished on/);
+  assert.match(h.shortcut.postedOn(2)[0].text, /Slowpoke will move it to Archived on/, 'Finished is not looked for by name');
   await h.alarm();
-  assert.deepEqual(h.shortcut.moves.map((move) => move.stateId).sort(), [6003, 7002]);
+  assert.deepEqual(h.shortcut.moves.map((move) => move.stateId).sort(), [6003, 7003]);
 });
 
 it('says once, instead of warning, that the workflow has no done state, then leaves the Story alone', async (t) => {

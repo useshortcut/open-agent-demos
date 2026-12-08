@@ -16,7 +16,7 @@ WARN_AFTER_DAYS = "21"
 CANCEL_AFTER_DAYS = "28"
 # The cancelled state: a done-type state in the Story's own workflow with one of
 # these names, matched without regard to case. The first name that matches wins.
-CANCEL_STATE_NAMES = "Cancelled,Canceled,Finished"
+CANCEL_STATE_NAMES = "Cancelled,Canceled"
 
 # Created automatically on the first deploy; no namespace IDs to paste.
 [[durable_objects.bindings]]
