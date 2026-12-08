@@ -185,7 +185,7 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
       assert.equal(second.requests.filter((item) => item.query.includes('cursor=')).length, 2);
     } else if (demo === 'slowpoke') {
       // The mock's search finds Stories 130 and 132, started in 2020, and Story 131, started now.
-      // Story 132 already has Slowpoke's comment from eight days ago, so it gets a reply.
+      // Story 130 gets a warning. Story 132 has had Slowpoke's warning for eight days, so it is cancelled.
       const worker = await mf.getWorker(config.name);
       const namespace = await mf.getDurableObjectNamespace('SLOWPOKE', config.name);
       const coordinator = namespace.get(namespace.idFromName('slowpoke'));
@@ -193,18 +193,25 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
       const run = async () => assert.equal((await worker.scheduled({ cron: config.triggers.crons[0] })).outcome, 'ok');
       const searches = async () => (await results()).requests.filter((item) =>
         item.path === '/api/v4/acme/stories/search' && item.query.includes('cursor=')).length;
-      // The install already checked the workspace. Each checked row waits for its next follow-up, about a week out.
-      const nextWeek = (rows) => rows.length === 2 && rows.every((row) => row.status === 'pending' && row.attempts === 0 &&
-        row.next_attempt_at > Date.now() + 6 * 86_400_000);
+      // The install already checked the workspace. The cancelled Story leaves the queue;
+      // the warned one waits for its cancel, a week out.
+      const nextWeek = (rows) => rows.length === 1 && rows[0].story_id === 130 && rows[0].status === 'pending' && rows[0].attempts === 0 &&
+        rows[0].next_attempt_at > Date.now() + 6 * 86_400_000;
       await eventually(nudges, nextWeek, 'Slowpoke alarm completion');
       const scheduled = await nudges();
       let state = await results();
-      assert.deepEqual(state.posts.map((post) => [post.path, post.parent_comment_id]),
-        [['/api/v4/acme/stories/130/comments', undefined], ['/api/v4/acme/stories/132/comments', 900]]);
-      assert.match(state.posts[0].text, /^This Story has been in progress for \d+ days, since Jan 1, 2020\./);
-      assert.match(state.posts[1].text, /^Still in progress: \d+ days since Jan 1, 2020\.$/);
+      assert.deepEqual(state.posts.map((post) => [post.path, post.parent_comment_id, post.external_id]), [
+        ['/api/v4/acme/stories/130/comments', undefined, 'slowpoke:warn:2020-01-01T12:00:00Z'],
+        ['/api/v4/acme/stories/132/comments', 900, 'slowpoke:cancel:2020-01-01T12:00:00Z'],
+      ]);
+      assert.match(state.posts[0].text, /^This Story has been in progress for \d+ days, since Jan 1, 2020\. Slowpoke will move it to Canceled on /);
+      assert.match(state.posts[1].text, /^Moved to Canceled after \d+ days in progress\. /);
+      assert.deepEqual(state.patches, [{ workflow_state_id: 71 }]);
+      const notice = state.requests.findIndex((item) => item.method === 'POST' && item.path === '/api/v4/acme/stories/132/comments');
+      const move = state.requests.findIndex((item) => item.method === 'PATCH');
+      assert.ok(notice >= 0 && notice < move, 'The notice must precede the move');
       assert.equal(await searches(), 1);
-      // The daily run, then again after evicting the object: the queue survives and nothing more is posted.
+      // The daily run, then again after evicting the object: the queue survives and nothing more is written.
       await run();
       assert.equal(await searches(), 2);
       await mf.unsafeEvictDurableObject(config.name, 'Slowpoke', { name: 'slowpoke' });
@@ -213,8 +220,10 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
       assert.deepEqual(await nudges(), scheduled);
       state = await results();
       assert.equal(state.posts.length, 2);
-      assert.equal(state.requests.filter((item) => item.path.startsWith('/api/v4/acme/stories/13')).length, 9,
-        'Only the check at install reads each stale Story and both comment pages, lists 132\'s replies, and posts');
+      assert.equal(state.patches.length, 1);
+      assert.equal(state.requests.filter((item) => item.path.startsWith('/api/v4/acme/stories/13')).length, 10,
+        'Only the check at install reads each stale Story and both comment pages, lists 132\'s replies, posts, and moves 132');
+      assert.equal(state.requests.filter((item) => item.path === '/api/v4/acme/workflows/7/states').length, 2);
     } else if (demo === 'quote-agent') {
       const assigned = { trigger: { type: 'assigned', entity_type: 'story', entity_id: '123' } };
       await Promise.all([deliver('assigned', assigned), deliver('assigned', assigned)]);
