@@ -3,9 +3,9 @@ main = "src/index.ts"
 compatibility_date = "2026-09-07"
 workers_dev = true
 
-# Daily at 15:00 UTC. Time passing sends no webhook, so a cron drives the agent.
+# Daily at 14:00 UTC. Time passing sends no webhook, so a cron drives the agent.
 [triggers]
-crons = ["0 15 * * *"]
+crons = ["0 14 * * *"]
 
 [vars]
 # A Story in progress for more than this many days gets a comment.

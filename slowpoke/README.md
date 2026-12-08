@@ -10,7 +10,7 @@ It never changes the Story. The comment notifies the Story's followers, which in
 
 Time passing sends no webhook, so a Cloudflare Cron Trigger drives Slowpoke instead. It has no `/webhook` endpoint.
 
-- Once a day (`0 15 * * *`, 15:00 UTC) it searches each connected workspace for `is:started` Stories and reads every page of the results. Search has no operator for a start date, so Slowpoke filters the results itself.
+- Once a day (`0 14 * * *`, 14:00 UTC) it searches each connected workspace for `is:started` Stories and reads every page of the results. Search has no operator for a start date, so Slowpoke filters the results itself.
 - A Story is in progress when it is started, not completed, and not archived. Its start is `started_at_override` when that is set, and `started_at` otherwise. A Story whose start is more than `STALE_AFTER_DAYS` days ago is stale. `STALE_AFTER_DAYS` is set in `wrangler.toml` and defaults to 28.
 - Each stale Story and start goes into a queue in a SQLite Durable Object. The search index can lag, so a Durable Object alarm re-reads each Story before acting. If the Story is finished, archived, deleted, or has a new start, Slowpoke drops it.
 - Slowpoke comments once per start. Before it posts, it reads every comment on the Story and looks for one it wrote at or after the start. The comments are the record. If the Story already has one, Slowpoke posts nothing. A failed comment scan never counts as "no comment".
@@ -63,7 +63,7 @@ To change the threshold, edit `STALE_AFTER_DAYS` in `wrangler.toml` and deploy a
 
 ## Try it
 
-After you connect, Slowpoke comments on stale Stories at the next 15:00 UTC run. To run it sooner, change `crons` in `wrangler.toml` and deploy again, or run it locally as shown below.
+After you connect, Slowpoke comments on stale Stories at the next 14:00 UTC run. To run it sooner, change `crons` in `wrangler.toml` and deploy again, or run it locally as shown below.
 
 ## Local development
 
@@ -75,7 +75,7 @@ npm run dev
 `npm run dev` runs `wrangler dev --local --test-scheduled` on port 8787. Point a tunnel at it, register the tunnel's redirect URL on the agent app, and activate once. Then start a run:
 
 ```sh
-curl "http://localhost:8787/__scheduled?cron=0+15+*+*+*"
+curl "http://localhost:8787/__scheduled?cron=0+14+*+*+*"
 ```
 
 Local Durable Object state in `.wrangler/` is separate from deployed state. Set `SHORTCUT_API_BASE` only when you deliberately test another environment.

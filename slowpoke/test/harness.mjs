@@ -131,7 +131,7 @@ export function setup(t, vars = {}) {
       const response = await h.request('/oauth/callback?code=good-code&state=private-state');
       assert.equal(response.status, 200, await response.text());
     },
-    cron: () => mod.default.scheduled({ cron: '0 15 * * *', scheduledTime: Date.now() }, env),
+    cron: () => mod.default.scheduled({ cron: '0 14 * * *', scheduledTime: Date.now() }, env),
     // Fires the pending alarm at its time, as the runtime would.
     async alarm() {
       const at = store.alarmAt;
