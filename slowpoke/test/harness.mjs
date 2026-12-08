@@ -104,8 +104,9 @@ function mockShortcut(requests) {
     }
     const workflow = url.pathname.match(/^\/api\/v4\/acme\/workflows\/(\d+)\/states$/);
     if (workflow) {
-      assert.equal(fields, 'id,name,type');
-      return json({ entities: s.workflows.get(Number(workflow[1])) ?? [], current_page: 1, total_pages: 1 });
+      assert.equal(fields, 'id,name,type,position');
+      // Board order is a state's index unless the test gives a position.
+      return json({ entities: (s.workflows.get(Number(workflow[1])) ?? []).map((state, index) => ({ position: index, ...state })), current_page: 1, total_pages: 1 });
     }
     const member = url.pathname.match(/^\/api\/v4\/acme\/members\/([^/]+)$/);
     if (member) {
@@ -180,7 +181,7 @@ export function setup(t, vars = {}) {
     return shortcut.handle(url, init);
   });
   const store = storage(db);
-  const env = { ...SECRETS, SHORTCUT_API_BASE: API, WARN_AFTER_DAYS: '21', CANCEL_AFTER_DAYS: '28', CANCEL_STATE_NAMES: 'Cancelled,Canceled', ...vars };
+  const env = { ...SECRETS, SHORTCUT_API_BASE: API, WARN_AFTER_DAYS: '21', CANCEL_AFTER_DAYS: '28', CANCEL_STATE_NAMES: 'Cancelled,Canceled,Finished', ...vars };
   let object = null;
   env.SLOWPOKE = { idFromName: (name) => name, get: () => (object ??= new mod.Slowpoke({ storage: store }, env)) };
   const h = {

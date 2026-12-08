@@ -110,7 +110,7 @@ export default {
     const allowedFields = request.method !== 'GET' ? ['id'] :
       comments || replies ? ['id', 'text', 'author', 'deleted', 'external_id', 'created_at', 'parent_comment'] :
       url.pathname.endsWith('/workflow-states') ? ['id', 'type'] :
-      url.pathname === '/api/v4/acme/workflows/7/states' ? ['id', 'name', 'type'] :
+      url.pathname === '/api/v4/acme/workflows/7/states' ? ['id', 'name', 'type', 'position'] :
       ['team', 'estimate', 'workflow_state', 'id', 'started', 'completed', 'archived', 'started_at', 'started_at_override', 'owners',
         'workflow', 'moved_at'];
     if (url.searchParams.get('fields').split(',').some((field) => !allowedFields.includes(field))) {
@@ -136,7 +136,7 @@ export default {
     if (request.method !== 'GET') return reject(request, 'Unexpected method');
     // Slowpoke: the workflow its Stories are in, with a cancel state.
     if (url.pathname === '/api/v4/acme/workflows/7/states') {
-      return Response.json({ entities: [{ id: 70, name: 'In Progress', type: 'started' }, { id: 71, name: 'Canceled', type: 'done' }],
+      return Response.json({ entities: [{ id: 70, name: 'In Progress', type: 'started', position: 0 }, { id: 71, name: 'Canceled', type: 'done', position: 1 }],
         current_page: 1, total_pages: 1 });
     }
     if (url.pathname === '/api/v4/acme/workflow-states') {

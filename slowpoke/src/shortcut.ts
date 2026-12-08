@@ -65,8 +65,8 @@ export type Member = {
   disabled: boolean;
 };
 
-const WORKFLOW_STATE_FIELDS = 'id,name,type';
-export type WorkflowState = { id: number; name: string; type: string };
+const WORKFLOW_STATE_FIELDS = 'id,name,type,position';
+export type WorkflowState = { id: number; name: string; type: string; position: number };
 
 // v4 lists deleted comments "with minimal information": `deleted` is true and the id may be null.
 const COMMENT_FIELDS = 'id,author,deleted,created_at,parent_comment,external_id';

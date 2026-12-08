@@ -187,7 +187,23 @@ it('takes Canceled by default, and never a matching state that is not a done sta
   assert.deepEqual(h.shortcut.moves.map((move) => move.stateId), [6002]);
 });
 
-it('says once, instead of warning, that the workflow has no cancel state, then leaves the Story alone', async (t) => {
+it('with no state by those names, moves to Finished, else to the last done state in board order', async (t) => {
+  const h = await connected(t);
+  // Listed out of board order: the position decides which done state is last.
+  h.shortcut.workflows.set(600, [{ id: 6003, name: "Can't Reproduce", type: 'done', position: 6 }, { id: 6001, name: 'Doing', type: 'started', position: 1 },
+    { id: 6002, name: 'Completed', type: 'done', position: 4 }, { id: 6004, name: 'Ideas', type: 'unstarted', position: 9 }]);
+  h.shortcut.workflows.set(700, [{ id: 7001, name: 'Doing', type: 'started' }, { id: 7002, name: 'Finished', type: 'done' }, { id: 7003, name: 'Archived', type: 'done' }]);
+  h.shortcut.add(1, { started_at: '2026-11-16T09:00:00Z', workflow: 600 });
+  h.shortcut.add(2, { started_at: '2026-11-16T09:00:00Z', workflow: 700 });
+  await h.cron();
+  await h.drain();
+  assert.match(h.shortcut.postedOn(1)[0].text, /Slowpoke will move it to Can't Reproduce on/);
+  assert.match(h.shortcut.postedOn(2)[0].text, /Slowpoke will move it to Finished on/);
+  await h.alarm();
+  assert.deepEqual(h.shortcut.moves.map((move) => move.stateId).sort(), [6003, 7002]);
+});
+
+it('says once, instead of warning, that the workflow has no done state, then leaves the Story alone', async (t) => {
   const h = await connected(t);
   h.shortcut.member('ada');
   h.shortcut.workflows.set(600, [{ id: 6001, name: 'Doing', type: 'started' }, { id: 6002, name: 'Cancelled', type: 'unstarted' }]);
@@ -196,7 +212,7 @@ it('says once, instead of warning, that the workflow has no cancel state, then l
   await h.drain();
   assert.deepEqual(h.shortcut.posts.map((post) => [post.parent, post.externalId, post.text]), [[undefined,
     `slowpoke:no-cancel-state:${daysAgo(22)}`,
-    '@ada This Story has been in progress for 22 days, but its workflow has no done state named Cancelled or Canceled, so Slowpoke is leaving it as it is.']]);
+    '@ada This Story has been in progress for 22 days, but its workflow has no done state, so Slowpoke is leaving it as it is.']]);
   assert.equal(h.storage.alarmAt, null);
   for (let day = 0; day < 8; day++) {
     t.mock.timers.tick(DAY);

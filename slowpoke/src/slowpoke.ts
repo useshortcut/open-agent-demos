@@ -269,7 +269,7 @@ export class Slowpoke extends DurableObject<Env> {
       // Only the Story's own workflow: never move a Story to another one.
       const state = await findCancelState();
       if (!state) {
-        await post(noCancelStateText(start, Date.now(), settings.cancelStateNames), 'no-cancel-state', thread.warningId);
+        await post(noCancelStateText(start, Date.now()), 'no-cancel-state', thread.warningId);
         return 'stopped';
       }
       // Without the scope the move can only fail, and the notice would say
@@ -291,7 +291,7 @@ export class Slowpoke extends DurableObject<Env> {
       const state = await findCancelState();
       // Nothing to warn about: say once that this workflow can't be cancelled.
       if (!state) {
-        await post(noCancelStateText(start, Date.now(), settings.cancelStateNames), 'no-cancel-state');
+        await post(noCancelStateText(start, Date.now()), 'no-cancel-state');
         return 'stopped';
       }
       const now = Date.now();

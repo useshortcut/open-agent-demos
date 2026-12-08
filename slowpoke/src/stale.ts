@@ -45,11 +45,13 @@ export function cancelDueAt(start: string, warnedAt: number, lastHumanReplyAt: n
 
 /** The first done-type state whose name matches, in the order the names are configured. */
 export function cancelState(states: WorkflowState[], names: string[]): WorkflowState | null {
+  const done = states.filter((state) => state.type === 'done').sort((a, b) => a.position - b.position);
   for (const name of names) {
-    const found = states.find((state) => state.type === 'done' && state.name.trim().toLowerCase() === name.toLowerCase());
+    const found = done.find((state) => state.name.trim().toLowerCase() === name.toLowerCase());
     if (found) return found;
   }
-  return null;
+  // No state by those names: the workflow's last done state, in board order.
+  return done.at(-1) ?? null;
 }
 
 /** What marks each comment Slowpoke writes, in `external_id`. One of each per Story and start. */
@@ -70,7 +72,6 @@ const formatDate = (at: number) => {
 };
 const daysSince = (start: string, now: number) => Math.floor((now - Date.parse(start)) / DAY_MS);
 const period = (days: number) => (days === 7 ? 'a week' : days === 1 ? 'a day' : `${days} days`);
-const either = (names: string[]) => names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
 
 export function warningText(start: string, now: number, stateName: string, dueAt: number, graceDays: number): string {
   return `This Story has been in progress for ${daysSince(start, now)} days, since ${formatDate(Date.parse(start))}. ` +
@@ -82,7 +83,6 @@ export function cancelText(start: string, now: number, stateName: string): strin
   return `Moved to ${stateName} after ${daysSince(start, now)} days in progress. Move it back if it's still needed.`;
 }
 
-export function noCancelStateText(start: string, now: number, names: string[]): string {
-  return `This Story has been in progress for ${daysSince(start, now)} days, but its workflow has no done state named ${either(names)}, ` +
-    'so Slowpoke is leaving it as it is.';
+export function noCancelStateText(start: string, now: number): string {
+  return `This Story has been in progress for ${daysSince(start, now)} days, but its workflow has no done state, so Slowpoke is leaving it as it is.`;
 }
