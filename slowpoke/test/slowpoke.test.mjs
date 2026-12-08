@@ -8,12 +8,12 @@ async function connected(t, vars) {
   return h;
 }
 
-it('comments on Stories in progress for more than 28 days, counting from the start override when there is one', async (t) => {
+it('warns on Stories in progress for more than 21 days, counting from the start override when there is one', async (t) => {
   const h = await connected(t);
-  h.shortcut.add(1, { started_at: '2026-10-28T09:00:00Z' });
+  h.shortcut.add(1, { started_at: '2026-11-16T09:00:00Z' });
   h.shortcut.add(2, { started_at: daysAgo(10) });
-  h.shortcut.add(3, { started_at: daysAgo(28.01) }); // just over the threshold
-  h.shortcut.add(4, { started_at: daysAgo(27.99) });
+  h.shortcut.add(3, { started_at: daysAgo(21.01) }); // just over the threshold
+  h.shortcut.add(4, { started_at: daysAgo(20.99) });
   h.shortcut.add(5, { started_at: daysAgo(60), started_at_override: daysAgo(5) });
   h.shortcut.add(6, { started_at: daysAgo(5), started_at_override: daysAgo(30) });
   h.shortcut.add(7, { started_at: daysAgo(60), completed: true });
@@ -22,102 +22,270 @@ it('comments on Stories in progress for more than 28 days, counting from the sta
   await h.cron();
   await h.drain();
   assert.deepEqual(h.shortcut.posts.map((post) => post.storyId).sort(), [1, 3, 6]);
-  assert.equal(h.shortcut.postedOn(1)[0].text, "This Story has been in progress for 41 days, since Oct 28, 2026. If it's still moving, a quick update here helps; if it's stuck, consider splitting it or noting what's blocking it.");
+  assert.deepEqual(h.shortcut.postedOn(1).map(({ at, ...post }) => post), [{ storyId: 1, parent: undefined, externalId: 'slowpoke:warn:2026-11-16T09:00:00Z',
+    text: 'This Story has been in progress for 22 days, since Nov 16, 2026. Slowpoke will move it to Cancelled on Dec 15, 2026. ' +
+      "Reply here if it's still needed and that pushes the date back a week." }]);
   assert.match(h.shortcut.postedOn(6)[0].text, /in progress for 30 days/);
-  assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 7 * DAY, 'The next check is a week after the comments');
+  assert.equal(h.shortcut.moves.length, 0);
+  assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 7 * DAY, 'The first cancel is due a week after the warnings');
 });
 
-it('posts one comment per start, across sweeps, alarms, and restarts', async (t) => {
+it('warns once per start, across sweeps, alarms, and restarts', async (t) => {
+  const h = await connected(t);
+  const story = h.shortcut.add(1, { started_at: daysAgo(22) });
+  await h.cron();
+  await h.drain();
+  const due = h.storage.alarmAt;
+  t.mock.timers.tick(DAY);
+  h.restart();
+  await h.cron();
+  await h.drain();
+  assert.equal(h.storage.alarmAt, due, 'A sweep does not bring the cancel forward');
+  assert.equal(h.shortcut.posts.length, 1);
+
+  // Restarted: a new start is a new stint, and gets its own warning once it is stale.
+  story.started_at = new Date(Date.now() - 21.5 * DAY).toISOString();
+  await h.cron();
+  await h.drain();
+  await h.cron();
+  await h.drain();
+  assert.deepEqual(h.shortcut.posts.map((post) => [post.parent, post.externalId]),
+    [[undefined, `slowpoke:warn:${daysAgo(22)}`], [undefined, `slowpoke:warn:${story.started_at}`]]);
+});
+
+it('cancels at 28 days: the notice in the warning thread first, then the move to Cancelled', async (t) => {
+  const h = await connected(t);
+  h.shortcut.member('ada');
+  h.shortcut.add(1, { started_at: '2026-11-16T09:00:00Z', owners: ['ada'] });
+  await h.cron();
+  await h.drain();
+  const warning = h.shortcut.comments.get(1)[0].id;
+  assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 7 * DAY, 'Dec 15, as the warning said');
+  await h.alarm();
+  assert.deepEqual(h.shortcut.writes.slice(1), [
+    { kind: 'post', storyId: 1, parent: warning, externalId: 'slowpoke:cancel:2026-11-16T09:00:00Z', at: Date.now(),
+      text: "@ada Moved to Cancelled after 29 days in progress. Move it back if it's still needed." },
+    { kind: 'move', storyId: 1, stateId: 5003, at: Date.now() },
+  ]);
+  assert.equal(h.storage.alarmAt, null, 'A cancelled Story leaves the queue');
+  t.mock.timers.tick(DAY);
+  await h.cron();
+  assert.equal(h.storage.alarmAt, null);
+  assert.equal(h.shortcut.posts.length, 2);
+});
+
+it('does not cancel before 28 days in progress, even when the warning is more than a week old', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(25) });
+  h.shortcut.warning(1, daysAgo(10));
+  await h.cron();
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 0);
+  assert.equal(h.storage.alarmAt, NOW + 3 * DAY);
+  await h.alarm();
+  assert.deepEqual(h.shortcut.moves.map((move) => move.at), [NOW + 3 * DAY]);
+});
+
+it('does not cancel within a week of the warning, however long the Story has been in progress', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(100) });
+  await h.cron(); // the first run in a workspace full of old Stories
+  await h.drain();
+  assert.match(h.shortcut.posts[0].text, /^This Story has been in progress for 100 days, since .*\. Slowpoke will move it to Cancelled on Dec 15, 2026\./);
+  t.mock.timers.tick(7 * DAY - 60_000);
+  await h.cron();
+  await h.drain(0);
+  assert.equal(h.shortcut.moves.length, 0, 'A minute short of a week after the warning');
+  await h.alarm();
+  assert.deepEqual(h.shortcut.moves.map((move) => move.at), [h.shortcut.posts[0].at + 7 * DAY]);
+});
+
+it("postpones the cancel a week after each person's reply to the warning", async (t) => {
+  const h = await connected(t);
+  h.shortcut.member('ada');
+  const story = h.shortcut.add(1, { started_at: daysAgo(22) });
+  await h.cron();
+  await h.drain();
+  const warning = h.shortcut.comments.get(1)[0].id;
+  t.mock.timers.tick(3 * DAY);
+  const reply = Date.now();
+  h.shortcut.comment(1, 'ada', new Date(reply).toISOString(), { parent: warning });
+  await h.alarm(); // the old due time
+  assert.equal(h.shortcut.moves.length, 0);
+  assert.equal(h.storage.alarmAt, reply + 7 * DAY, 'A week after the reply');
+
+  t.mock.timers.tick(5 * DAY);
+  const second = Date.now();
+  h.shortcut.comment(1, 'ada', new Date(second).toISOString(), { parent: warning });
+  await h.alarm();
+  assert.equal(h.shortcut.moves.length, 0);
+  assert.equal(h.storage.alarmAt, second + 7 * DAY, 'A week after the second reply');
+  await h.alarm();
+  assert.equal(h.shortcut.moves.length, 1);
+  assert.equal(story.completed, true);
+  assert.equal(h.shortcut.posts.length, 2, 'Slowpoke does not answer the replies');
+});
+
+it('is not postponed by replies from Slowpoke, from an agent, or from a deleted comment', async (t) => {
+  const h = await connected(t);
+  h.shortcut.member('robot', { agent: { id: 'app' } });
+  h.shortcut.member('ada');
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  const warning = h.shortcut.warning(1, daysAgo(8));
+  h.shortcut.comment(1, 'ada', daysAgo(2), { parent: warning, deleted: true });
+  h.shortcut.comment(1, 'robot', daysAgo(1), { parent: warning });
+  h.shortcut.comment(1, AGENT, daysAgo(1), { parent: warning });
+  await h.cron();
+  await h.drain();
+  assert.equal(h.shortcut.moves.length, 1);
+});
+
+it("counts a person's reply behind newer agent replies, up to five reply authors", async (t) => {
+  const h = await connected(t);
+  h.shortcut.member('ada');
+  h.shortcut.member('grace');
+  for (let n = 1; n <= 9; n++) h.shortcut.member(`robot${n}`, { agent: { id: 'app' } });
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  const warning = h.shortcut.warning(1, daysAgo(10));
+  h.shortcut.comment(1, 'ada', daysAgo(3), { parent: warning });
+  for (let n = 1; n <= 4; n++) h.shortcut.comment(1, `robot${n}`, daysAgo(2), { parent: warning });
+  // Robots the first Story's read did not cache, so each costs a read.
+  h.shortcut.add(2, { started_at: daysAgo(40) });
+  const warning2 = h.shortcut.warning(2, daysAgo(10));
+  h.shortcut.comment(2, 'grace', daysAgo(3), { parent: warning2 });
+  for (let n = 5; n <= 9; n++) h.shortcut.comment(2, `robot${n}`, daysAgo(2), { parent: warning2 });
+  await h.cron();
+  await h.alarm();
+  assert.deepEqual(h.shortcut.moves.map((move) => move.storyId), [2], 'Behind five agents, the person is not read');
+  assert.equal(h.count('GET', /\/members\/ada$/), 1);
+  assert.equal(h.count('GET', /\/members\/grace$/), 0);
+});
+
+it('moves to a state named Canceled, or to the names CANCEL_STATE_NAMES lists, matched without regard to case', async (t) => {
+  const h = await connected(t, { CANCEL_STATE_NAMES: " won't fix , Cancelled" });
+  h.shortcut.workflows.set(600, [{ id: 6001, name: 'Doing', type: 'started' }, { id: 6002, name: "Won't Fix", type: 'done' },
+    { id: 6003, name: 'Cancelled', type: 'done' }]);
+  h.shortcut.workflows.set(700, [{ id: 7001, name: 'Doing', type: 'started' }, { id: 7002, name: 'CANCELLED', type: 'done' }]);
+  h.shortcut.add(1, { started_at: daysAgo(40), workflow: 600 });
+  h.shortcut.add(2, { started_at: daysAgo(40), workflow: 700 });
+  h.shortcut.warning(1, daysAgo(8));
+  h.shortcut.warning(2, daysAgo(8));
+  await h.cron();
+  await h.drain();
+  assert.deepEqual(h.shortcut.moves.map((move) => [move.storyId, move.stateId]), [[1, 6002], [2, 7002]]);
+  assert.match(h.shortcut.postedOn(1)[0].text, /^Moved to Won't Fix after 40 days/);
+});
+
+it('takes Canceled by default, and never a matching state that is not a done state', async (t) => {
+  const h = await connected(t);
+  h.shortcut.workflows.set(600, [{ id: 6001, name: 'Cancelled', type: 'started' }, { id: 6002, name: 'Canceled', type: 'done' }]);
+  h.shortcut.add(1, { started_at: daysAgo(22), workflow: 600 });
+  await h.cron();
+  await h.drain();
+  assert.match(h.shortcut.posts[0].text, /Slowpoke will move it to Canceled on/);
+  await h.alarm();
+  assert.deepEqual(h.shortcut.moves.map((move) => move.stateId), [6002]);
+});
+
+it('says once that the workflow has no cancel state, then leaves the Story alone', async (t) => {
+  const h = await connected(t);
+  h.shortcut.member('ada');
+  h.shortcut.workflows.set(600, [{ id: 6001, name: 'Doing', type: 'started' }, { id: 6002, name: 'Cancelled', type: 'unstarted' }]);
+  h.shortcut.add(1, { started_at: daysAgo(22), workflow: 600, owners: ['ada'] });
+  await h.cron();
+  await h.drain();
+  assert.match(h.shortcut.posts[0].text, /Slowpoke will move it to its cancelled state on Dec 15, 2026\./);
+  await h.alarm();
+  assert.deepEqual(h.shortcut.posts.slice(1).map((post) => [post.parent, post.externalId, post.text]), [[h.shortcut.comments.get(1)[0].id,
+    `slowpoke:no-cancel-state:${daysAgo(22)}`,
+    '@ada This Story has been in progress for 29 days, but its workflow has no done state named Cancelled or Canceled, so Slowpoke is leaving it as it is.']]);
+  assert.equal(h.storage.alarmAt, null);
+  for (let day = 0; day < 3; day++) {
+    t.mock.timers.tick(DAY);
+    await h.cron();
+    assert.equal(h.storage.alarmAt, null, 'A stopped Story is never queued again');
+  }
+  assert.equal(h.shortcut.posts.length, 2);
+  assert.equal(h.shortcut.moves.length, 0);
+});
+
+it('reads an earlier no-cancel-state notice from the thread, when local state is gone', async (t) => {
+  const h = await connected(t);
+  h.shortcut.workflows.set(600, [{ id: 6001, name: 'Doing', type: 'started' }]);
+  h.shortcut.add(1, { started_at: daysAgo(40), workflow: 600 });
+  const warning = h.shortcut.warning(1, daysAgo(12));
+  h.shortcut.comment(1, AGENT, daysAgo(5), { parent: warning, externalId: `slowpoke:no-cancel-state:${daysAgo(40)}` });
+  await h.cron();
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 0);
+  assert.equal(h.count('GET', /\/workflows\//), 0, 'Stopped before reading the workflow');
+  assert.equal(h.storage.alarmAt, null);
+});
+
+it('retries only the move when the notice was posted and the move failed', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  h.shortcut.warning(1, daysAgo(8));
+  h.shortcut.fail.move = 503;
+  await h.cron();
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 1);
+  assert.equal(h.shortcut.moves.length, 0);
+  h.shortcut.fail.move = null;
+  h.restart();
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 1, 'No second notice');
+  assert.equal(h.shortcut.moves.length, 1);
+  assert.doesNotMatch(JSON.stringify(h.logs), /private/);
+});
+
+it('never cancels again a Story a person moved back after the cancel', async (t) => {
   const h = await connected(t);
   const story = h.shortcut.add(1, { started_at: daysAgo(40) });
+  h.shortcut.warning(1, daysAgo(8));
   await h.cron();
   await h.drain();
-  const followUp = h.storage.alarmAt;
+  assert.equal(h.shortcut.moves.length, 1);
   t.mock.timers.tick(DAY);
-  h.restart();
-  await h.cron();
-  await h.drain();
-  assert.equal(h.storage.alarmAt, followUp, 'A sweep does not bring the follow-up forward');
+  // Moved back into progress: same start, moved after the notice.
+  Object.assign(story, { completed: false, workflow_state_id: 5001, moved_at: new Date(Date.now()).toISOString() });
+  for (let day = 0; day < 10; day++) {
+    await h.cron();
+    await h.drain();
+    t.mock.timers.tick(DAY);
+  }
+  assert.equal(h.shortcut.moves.length, 1);
   assert.equal(h.shortcut.posts.length, 1);
-
-  // Restarted after the comment: a new start is a new stint, and gets its own comment once it is stale.
-  t.mock.timers.tick(30 * DAY);
-  Object.assign(story, { started_at: new Date(Date.now() - 29 * DAY).toISOString() });
-  await h.cron();
-  await h.drain();
-  await h.cron();
-  await h.drain();
-  assert.deepEqual(h.shortcut.posts.map((post) => post.parent), [undefined, undefined], 'Each start gets its own top-level comment');
+  assert.equal(h.storage.alarmAt, null);
 });
 
-it('replies in its thread once a week has passed since its last comment there, and not before', async (t) => {
+it('drops a Story that finishes after its warning, and does not cancel it', async (t) => {
   const h = await connected(t);
-  h.shortcut.add(1, { started_at: '2026-10-28T09:00:00Z' });
-  const root = h.shortcut.comment(1, AGENT, daysAgo(6));
-  await h.cron();
-  await h.alarm();
-  assert.equal(h.shortcut.posts.length, 0, 'Six days after its comment, Slowpoke waits');
-  assert.equal(h.storage.alarmAt, NOW + DAY);
-
-  await h.alarm();
-  assert.deepEqual(h.shortcut.posts, [{ storyId: 1, parent: root, text: 'Still in progress: 42 days since Oct 28, 2026.', at: NOW + DAY }]);
-  assert.equal(h.storage.alarmAt, NOW + 8 * DAY, 'The latest reply, not the thread root, sets the clock');
-  h.restart();
-  await h.alarm();
-  assert.deepEqual(h.shortcut.posts.map((post) => [post.parent, post.at]), [[root, NOW + DAY], [root, NOW + 8 * DAY]]);
-});
-
-it("counts only its own live comments in the thread: another member's reply does not reset the clock", async (t) => {
-  const h = await connected(t);
-  h.shortcut.add(1, { started_at: daysAgo(60) });
-  const root = h.shortcut.comment(1, AGENT, daysAgo(20));
-  h.shortcut.comment(1, AGENT, daysAgo(15)); // a second top-level comment: the earliest is the thread
-  h.shortcut.comment(1, AGENT, daysAgo(10), { parent: root });
-  h.shortcut.comment(1, 'someone-else', daysAgo(1), { parent: root });
-  h.shortcut.comment(1, AGENT, daysAgo(2), { parent: root, deleted: true });
-  h.shortcut.add(2, { started_at: daysAgo(60) });
-  const root2 = h.shortcut.comment(2, AGENT, daysAgo(20));
-  h.shortcut.comment(2, AGENT, daysAgo(3), { parent: root2 });
+  h.shortcut.add(1, { started_at: daysAgo(22) });
+  h.shortcut.add(2, { started_at: daysAgo(22) });
   await h.cron();
   await h.drain();
-  assert.deepEqual(h.shortcut.posts.map((post) => [post.storyId, post.parent]), [[1, root]]);
-});
-
-it('starts a new thread when its first comment was deleted', async (t) => {
-  const h = await connected(t);
-  h.shortcut.add(1, { started_at: daysAgo(40) });
-  const root = h.shortcut.comment(1, AGENT, daysAgo(10), { deleted: true });
-  h.shortcut.comment(1, AGENT, daysAgo(3), { parent: root });
-  await h.cron();
-  await h.drain();
-  assert.equal(h.shortcut.posts.length, 1);
-  assert.equal(h.shortcut.posts[0].parent, undefined);
-  assert.match(h.shortcut.posts[0].text, /^This Story has been in progress for 40 days/);
-});
-
-it('stops following up once the Story is finished, whether the sweep or the alarm sees it first', async (t) => {
-  const h = await connected(t);
-  h.shortcut.add(1, { started_at: daysAgo(40) });
-  h.shortcut.add(2, { started_at: daysAgo(40) });
-  await h.cron();
-  await h.drain();
+  t.mock.timers.tick(DAY);
   h.shortcut.stories.get(1).completed = true;
-  t.mock.timers.tick(DAY);
   await h.cron();
   h.shortcut.stories.get(2).completed = true;
+  t.mock.timers.tick(7 * DAY);
   await h.alarm();
-  assert.equal(h.shortcut.posts.length, 2, 'Only the first comments');
+  assert.equal(h.shortcut.posts.length, 2, 'Only the warnings');
+  assert.equal(h.shortcut.moves.length, 0);
   assert.equal(h.storage.alarmAt, null, 'No rows are left');
 });
 
-it('reads its own comments to decide: an earlier stint does not count, nor does another member or a deleted comment', async (t) => {
+it('reads its own warning by its marker: an earlier stint, another member, or a deleted comment does not count', async (t) => {
   const h = await connected(t);
-  h.shortcut.add(1, { started_at: daysAgo(40) });
-  h.shortcut.comment(1, AGENT, daysAgo(41)); // before this start
-  h.shortcut.comment(1, 'someone-else', daysAgo(1));
-  h.shortcut.comment(1, AGENT, daysAgo(1), { deleted: true });
-  h.shortcut.add(2, { started_at: daysAgo(40) });
-  h.shortcut.comment(2, AGENT, daysAgo(2)); // after this start: posted before local state was lost
+  const start = daysAgo(22);
+  h.shortcut.add(1, { started_at: start });
+  h.shortcut.comment(1, AGENT, daysAgo(30), { externalId: `slowpoke:warn:${daysAgo(50)}` }); // an earlier stint
+  h.shortcut.comment(1, 'someone-else', daysAgo(1), { externalId: `slowpoke:warn:${start}` });
+  h.shortcut.comment(1, AGENT, daysAgo(1), { externalId: `slowpoke:warn:${start}`, deleted: true });
+  h.shortcut.comment(1, AGENT, daysAgo(1)); // unmarked
+  h.shortcut.add(2, { started_at: start });
+  h.shortcut.warning(2, daysAgo(1)); // posted before local state was lost
   await h.cron();
   await h.drain();
   assert.deepEqual(h.shortcut.posts.map((post) => post.storyId), [1]);
@@ -141,7 +309,7 @@ it('follows every page of the search, and a failed page leaves the queue as it w
   assert.doesNotMatch(JSON.stringify(h.logs), /cursor|private|access-|refresh-/);
 });
 
-it('does not comment on a Story finished, restarted, or deleted between the sweep and the alarm', async (t) => {
+it('does not act on a Story finished, restarted, or deleted between the sweep and the alarm', async (t) => {
   const h = await connected(t);
   h.shortcut.add(1, { started_at: daysAgo(40) });
   h.shortcut.add(2, { started_at: daysAgo(40) });
@@ -156,7 +324,7 @@ it('does not comment on a Story finished, restarted, or deleted between the swee
   assert.equal(h.count('GET', /\/stories\/3$/), 1, 'A deleted Story is not retried');
 });
 
-it('retries a failing nudge up to six attempts in all, across restarts, then waits for the next sweep', async (t) => {
+it('retries a failing attempt up to six times in all, across restarts, then waits for the next sweep', async (t) => {
   const h = await connected(t);
   h.shortcut.add(1, { started_at: daysAgo(40) });
   h.shortcut.fail.post = 500;
@@ -176,40 +344,38 @@ it('retries a failing nudge up to six attempts in all, across restarts, then wai
   assert.doesNotMatch(JSON.stringify(h.logs), /private/);
 });
 
-it('handles at most five Stories per alarm and schedules the rest', async (t) => {
+it('handles at most two Stories per alarm and schedules the rest', async (t) => {
   const h = await connected(t);
-  for (let id = 1; id <= 7; id++) h.shortcut.add(id, { started_at: daysAgo(40) });
+  for (let id = 1; id <= 5; id++) h.shortcut.add(id, { started_at: daysAgo(40) });
   await h.cron();
   await h.alarm();
-  assert.equal(h.shortcut.posts.length, 5);
-  assert.notEqual(h.storage.alarmAt, null);
+  assert.equal(h.shortcut.posts.length, 2);
+  assert.ok(h.storage.alarmAt <= Date.now() + 1_000, 'The rest are due now');
   await h.alarm();
-  assert.equal(h.shortcut.posts.length, 7);
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 5);
   assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 7 * DAY);
 });
 
-it('mentions the owners who are people, in the comment and in each reply', async (t) => {
+it('mentions the owners who are people, in the warning and in the cancel notice', async (t) => {
   const h = await connected(t);
   h.shortcut.member('ada');
   h.shortcut.member('grace');
   h.shortcut.member('robot', { agent: { id: 'app' } });
   h.shortcut.member('former', { disabled: true });
   h.shortcut.member('nameless', { mention_name: null });
-  h.shortcut.add(1, { started_at: daysAgo(40), owners: ['ada'] });
-  h.shortcut.add(2, { started_at: daysAgo(40), owners: ['ada', 'grace'] });
+  h.shortcut.add(1, { started_at: daysAgo(40), owners: ['ada', 'grace'] });
+  h.shortcut.add(2, { started_at: daysAgo(40), owners: ['robot', 'former', 'nameless', 'gone', 'ada'] }); // 'gone' is a 404
   h.shortcut.add(3, { started_at: daysAgo(40) });
-  h.shortcut.add(4, { started_at: daysAgo(40), owners: ['robot'] });
-  h.shortcut.add(5, { started_at: daysAgo(40), owners: ['robot', 'former', 'nameless', 'gone', 'grace'] }); // 'gone' is a 404
   await h.cron();
   await h.drain();
-  const prefixes = () => h.shortcut.posts.map((post) => [post.storyId, post.text.slice(0, post.text.search(/This Story|Still in progress/))]);
-  assert.deepEqual(prefixes(), [[1, '@ada '], [2, '@ada @grace '], [3, ''], [4, ''], [5, '@grace ']]);
-  assert.equal(h.count('GET', /\/members\/ada$/), 1, 'Two Stories that share an owner read it once per alarm');
+  const prefixes = () => h.shortcut.posts.map((post) => [post.storyId, post.text.slice(0, post.text.search(/This Story|Moved to/))]);
+  assert.deepEqual(prefixes(), [[1, '@ada @grace '], [2, '@ada '], [3, '']]);
+  assert.equal(h.count('GET', /\/members\/ada$/), 1, 'Two Stories in one alarm that share an owner read it once');
 
-  await h.alarm();
-  assert.deepEqual(prefixes().slice(5), [[1, '@ada '], [2, '@ada @grace '], [3, ''], [4, ''], [5, '@grace ']]);
-  assert.ok(h.shortcut.posts.slice(5).every((post) => /Still in progress/.test(post.text)));
-  assert.equal(h.count('GET', /\/members\/ada$/), 2, 'A later alarm reads members again');
+  await h.drain(7 * DAY);
+  assert.deepEqual(prefixes().slice(3), [[1, '@ada @grace '], [2, '@ada '], [3, '']]);
+  assert.ok(h.shortcut.posts.slice(3).every((post) => /Moved to Cancelled/.test(post.text)));
 });
 
 it('mentions at most five owners, and takes them from the Story as it is at the alarm', async (t) => {
@@ -224,7 +390,7 @@ it('mentions at most five owners, and takes them from the Story as it is at the 
   assert.equal(h.count('GET', /\/members\//), 5);
 });
 
-for (const name of ['STALE_AFTER_DAYS', 'FOLLOW_UP_DAYS']) {
+for (const name of ['WARN_AFTER_DAYS', 'CANCEL_AFTER_DAYS']) {
   for (const value of ['four weeks', '0', '-3', '2.5', '', undefined]) {
     it(`skips the run and says why when ${name} is ${JSON.stringify(value)}`, async (t) => {
       const h = await connected(t, { [name]: value });
@@ -237,30 +403,51 @@ for (const name of ['STALE_AFTER_DAYS', 'FOLLOW_UP_DAYS']) {
   }
 }
 
-it('skips a due follow-up while FOLLOW_UP_DAYS is bad, and resumes at the next sweep after a fix', async (t) => {
+for (const value of ['', ' , ', undefined]) {
+  it(`skips the run and says why when CANCEL_STATE_NAMES is ${JSON.stringify(value)}`, async (t) => {
+    const h = await connected(t, { CANCEL_STATE_NAMES: value });
+    h.shortcut.add(1, { started_at: daysAgo(400) });
+    const before = h.requests.length;
+    await h.cron();
+    assert.equal(h.requests.length, before);
+    assert.match(JSON.stringify(h.logs), /CANCEL_STATE_NAMES must name at least one workflow state/);
+  });
+}
+
+for (const [warn, cancel] of [['28', '28'], ['28', '21']]) {
+  it(`skips the run when CANCEL_AFTER_DAYS is ${cancel} and WARN_AFTER_DAYS is ${warn}`, async (t) => {
+    const h = await connected(t, { WARN_AFTER_DAYS: warn, CANCEL_AFTER_DAYS: cancel });
+    h.shortcut.add(1, { started_at: daysAgo(400) });
+    const before = h.requests.length;
+    await h.cron();
+    assert.equal(h.requests.length, before);
+    assert.match(JSON.stringify(h.logs), /CANCEL_AFTER_DAYS must be greater than WARN_AFTER_DAYS/);
+  });
+}
+
+it('skips a due cancel while a setting is bad, and resumes at the next sweep after a fix', async (t) => {
   const h = await connected(t);
-  h.shortcut.add(1, { started_at: daysAgo(40) });
+  h.shortcut.add(1, { started_at: daysAgo(22) });
   await h.cron();
   await h.drain();
-  h.env.FOLLOW_UP_DAYS = 'weekly';
+  h.env.CANCEL_AFTER_DAYS = 'monthly';
   await h.alarm();
-  assert.equal(h.shortcut.posts.length, 1);
+  assert.equal(h.shortcut.moves.length, 0);
   assert.equal(h.storage.alarmAt, null);
-  assert.match(JSON.stringify(h.logs), /FOLLOW_UP_DAYS must be a positive whole number/);
-  h.env.FOLLOW_UP_DAYS = '7';
+  h.env.CANCEL_AFTER_DAYS = '28';
   await h.cron();
   await h.drain();
-  assert.equal(h.shortcut.posts.length, 2);
-  assert.equal(h.shortcut.posts[1].parent, 1);
+  assert.equal(h.shortcut.moves.length, 1);
 });
 
-it('reads the threshold from STALE_AFTER_DAYS and the interval from FOLLOW_UP_DAYS', async (t) => {
-  const h = await connected(t, { STALE_AFTER_DAYS: '7', FOLLOW_UP_DAYS: '3' });
+it('reads the thresholds from WARN_AFTER_DAYS and CANCEL_AFTER_DAYS', async (t) => {
+  const h = await connected(t, { WARN_AFTER_DAYS: '7', CANCEL_AFTER_DAYS: '10' });
   h.shortcut.add(1, { started_at: daysAgo(8) });
   h.shortcut.add(2, { started_at: daysAgo(6) });
   await h.cron();
   await h.drain();
   assert.deepEqual(h.shortcut.posts.map((post) => post.storyId), [1]);
+  assert.match(h.shortcut.posts[0].text, /pushes the date back 3 days\.$/);
   assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 3 * DAY);
 });
 
@@ -285,11 +472,11 @@ it("checks only the newly installed workspace, and leaves other workspaces' queu
 });
 
 it('still installs when a setting is bad, and skips the check', async (t) => {
-  const h = setup(t, { FOLLOW_UP_DAYS: 'weekly' });
+  const h = setup(t, { CANCEL_AFTER_DAYS: 'monthly' });
   h.shortcut.add(1, { started_at: daysAgo(40) });
   await h.connect();
   assert.equal(h.count('GET', /\/stories\/search$/), 0);
-  assert.match(JSON.stringify(h.logs), /FOLLOW_UP_DAYS must be a positive whole number/);
+  assert.match(JSON.stringify(h.logs), /CANCEL_AFTER_DAYS must be a positive whole number/);
 });
 
 it('persists a refreshed token, so the next run after a restart uses it', async (t) => {
@@ -314,6 +501,6 @@ it('serves health and the OAuth callback, needs its secrets, and has no webhook'
   assert.equal((await h.request('/oauth/callback?error=access_denied')).status, 400);
   assert.equal((await h.request('/oauth/callback?code=bad-code')).status, 502);
   await h.connect();
-  assert.match(JSON.stringify(h.logs), /Slowpoke connected.*"read","comment-write"/);
+  assert.match(JSON.stringify(h.logs), /Slowpoke connected.*"read","story-write","comment-write"/);
   assert.doesNotMatch(JSON.stringify(h.logs), /private|good-code|bad-code|access-|refresh-/);
 });

@@ -27,7 +27,7 @@ export default {
     // Check the new workspace now, not at the next daily run. A bad setting
     // skips the check, not the install.
     const settings = readSettings(env);
-    if (settings) ctx.waitUntil(slowpoke(env).sweep(settings.staleAfterDays, workspaceId));
+    if (settings) ctx.waitUntil(slowpoke(env).sweep(settings.warnAfterDays, workspaceId));
     return new Response('Slowpoke connected. You can close this tab.', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   },
 
@@ -38,6 +38,6 @@ export default {
       console.error("Configure Slowpoke's Cloudflare secrets first; skipping this run");
       return;
     }
-    await slowpoke(env).sweep(settings.staleAfterDays);
+    await slowpoke(env).sweep(settings.warnAfterDays);
   },
 } satisfies ExportedHandler<Env>;

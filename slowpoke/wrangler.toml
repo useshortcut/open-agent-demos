@@ -8,10 +8,15 @@ workers_dev = true
 crons = ["0 14 * * *"]
 
 [vars]
-# A Story in progress for more than this many days gets a comment.
-STALE_AFTER_DAYS = "28"
-# After that, it replies in the same thread every this many days while the Story stays in progress.
-FOLLOW_UP_DAYS = "7"
+# A Story in progress for more than this many days gets a warning.
+WARN_AFTER_DAYS = "21"
+# After this many days in progress it moves to its workflow's cancelled state:
+# never sooner than CANCEL_AFTER_DAYS - WARN_AFTER_DAYS days after the warning,
+# or after the latest reply to it from a person. Must be greater than WARN_AFTER_DAYS.
+CANCEL_AFTER_DAYS = "28"
+# The cancelled state: a done-type state in the Story's own workflow with one of
+# these names, matched without regard to case. The first name that matches wins.
+CANCEL_STATE_NAMES = "Cancelled,Canceled"
 
 # Created automatically on the first deploy; no namespace IDs to paste.
 [[durable_objects.bindings]]

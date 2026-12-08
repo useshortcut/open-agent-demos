@@ -28,34 +28,47 @@ const json = (body, status = 200) => Response.json(body, { status });
 
 function mockShortcut(requests) {
   const s = {
-    // id -> { id, started, completed, archived, started_at, started_at_override }
+    // id -> { id, started, completed, archived, started_at, started_at_override, owners, workflow, moved_at, workflow_state_id }
     stories: new Map(),
-    // id -> [{ id, author: { id }, deleted, created_at, parent_comment }], replies included
+    // id -> [{ id, author: { id }, deleted, created_at, parent_comment, external_id }], replies included
     comments: new Map(),
+    // id -> [{ id, name, type }]. Every Story is in workflow 500 unless it says otherwise.
+    workflows: new Map([[500, [
+      { id: 5001, name: 'In Progress', type: 'started' },
+      { id: 5002, name: 'Done', type: 'done' },
+      { id: 5003, name: 'Cancelled', type: 'done' },
+    ]]]),
     // id -> { id, agent, mention_name, disabled }
     members: new Map(),
     pageSize: 100,
     failSearchPage: null, // 2 fails the second page
-    fail: {}, // 'getStory' | 'post' | 'comments' -> HTTP status, every time
+    fail: {}, // 'getStory' | 'post' | 'comments' | 'move' -> HTTP status, every time
     expiresAt: '2099-01-01T00:00:00Z', // of the token a code exchange returns; a refreshed one lasts
     tokens: 0,
     posts: [],
+    moves: [],
+    // Posts and moves, in the order Shortcut received them.
+    writes: [],
   };
   // `owners` is a list of member ids here, and the nested list v4 returns in the Story.
-  const story = ({ owners = [], ...fields }) => ({ completed: false, archived: false, started: true, started_at_override: null,
-    owners: { entities: owners.map((id) => ({ id })) }, ...fields });
+  const story = ({ owners = [], workflow = 500, ...fields }) => ({ completed: false, archived: false, started: true, started_at_override: null,
+    owners: { entities: owners.map((id) => ({ id })) }, workflow: { id: workflow }, workflow_state_id: 5001, moved_at: null, ...fields });
   s.add = (id, fields) => { s.stories.set(id, story({ id, ...fields })); return s.stories.get(id); };
   // A person with the @-handle `id`, unless the fields say otherwise.
   s.member = (id, fields = {}) => s.members.set(id, { id, agent: null, mention_name: id, disabled: false, ...fields });
   // Returns the new comment's id. A deleted comment lists with a null id.
-  s.comment = (storyId, author, createdAt, { deleted = false, parent = null } = {}) => {
+  s.comment = (storyId, author, createdAt, { deleted = false, parent = null, externalId = null } = {}) => {
     const list = s.comments.get(storyId) ?? [];
     const id = list.length + 1;
-    list.push({ id: deleted ? null : id, author: { id: author }, deleted, created_at: createdAt, parent_comment: parent ? { id: parent } : null });
+    list.push({ id: deleted ? null : id, author: { id: author }, deleted, created_at: createdAt, parent_comment: parent ? { id: parent } : null,
+      external_id: externalId });
     s.comments.set(storyId, list);
     return id;
   };
   s.postedOn = (id) => s.posts.filter((post) => post.storyId === id);
+  // Slowpoke's warning on a Story, as an earlier run would have left it.
+  s.warning = (storyId, createdAt) => s.comment(storyId, AGENT, createdAt,
+    { externalId: `slowpoke:warn:${s.stories.get(storyId).started_at_override ?? s.stories.get(storyId).started_at}` });
 
   s.handle = async (url, init) => {
     const method = init.method ?? 'GET';
@@ -71,7 +84,7 @@ function mockShortcut(requests) {
         access_token: `access-${s.tokens}`, refresh_token: `refresh-${s.tokens}`,
         access_token_expires_at: grant === 'authorization_code' ? s.expiresAt : '2099-01-01T00:00:00Z',
         ...(grant === 'authorization_code' ? { permission_id: AGENT, workspace2_id: workspace[0], workspace2_slug: workspace[1] } : {}),
-        scope: 'read comment-write',
+        scope: 'read story-write comment-write',
       });
     }
     const fields = url.searchParams.get('fields');
@@ -87,6 +100,11 @@ function mockShortcut(requests) {
       const more = page * s.pageSize < all.length;
       return json({ entities, current_page: page, total_pages: Math.max(1, Math.ceil(all.length / s.pageSize)),
         ...(more ? { next_page_url: `${API}/api/v4/acme/stories/search?cursor=${page + 1}&fields=${fields}` } : {}) });
+    }
+    const workflow = url.pathname.match(/^\/api\/v4\/acme\/workflows\/(\d+)\/states$/);
+    if (workflow) {
+      assert.equal(fields, 'id,name,type');
+      return json({ entities: s.workflows.get(Number(workflow[1])) ?? [], current_page: 1, total_pages: 1 });
     }
     const member = url.pathname.match(/^\/api\/v4\/acme\/members\/([^/]+)$/);
     if (member) {
@@ -104,15 +122,31 @@ function mockShortcut(requests) {
     if (match[2] && method === 'POST') {
       if (s.fail.post) return json({ message: 'private failure' }, s.fail.post);
       assert.equal(fields, 'id');
-      const { text, parent_comment_id: parent } = JSON.parse(String(init.body));
-      const commentId = s.comment(id, AGENT, new Date(Date.now()).toISOString(), { parent });
-      s.posts.push({ storyId: id, text, parent, at: Date.now() });
+      const { text, parent_comment_id: parent, external_id: externalId } = JSON.parse(String(init.body));
+      const commentId = s.comment(id, AGENT, new Date(Date.now()).toISOString(), { parent, externalId });
+      const post = { storyId: id, text, parent, externalId, at: Date.now() };
+      s.posts.push(post);
+      s.writes.push({ kind: 'post', ...post });
       return json({ entity: { id: commentId } });
     }
     if (match[2]) {
       if (s.fail.comments) return json({ message: 'private failure' }, s.fail.comments);
       // Whether v4 lists replies here is undocumented; list them, as the harder case.
       return json({ entities: s.comments.get(id) ?? [], current_page: 1, total_pages: 1 });
+    }
+    if (method === 'PATCH') {
+      if (s.fail.move) return json({ message: 'private failure' }, s.fail.move);
+      assert.equal(fields, 'id');
+      const { workflow_state_id: stateId, ...rest } = JSON.parse(String(init.body));
+      assert.deepEqual(rest, {}, 'Slowpoke changes only the workflow state');
+      const target = s.stories.get(id);
+      const state = s.workflows.get(target.workflow.id).find((item) => item.id === stateId);
+      assert.ok(state, 'The state must be in the Story\'s own workflow');
+      Object.assign(target, { workflow_state_id: stateId, moved_at: new Date(Date.now()).toISOString(), completed: state.type === 'done' });
+      const move = { storyId: id, stateId, at: Date.now() };
+      s.moves.push(move);
+      s.writes.push({ kind: 'move', ...move });
+      return json({ entity: { id } });
     }
     if (s.fail.getStory) return json({ message: 'private failure' }, s.fail.getStory);
     const found = s.stories.get(id);
@@ -145,7 +179,7 @@ export function setup(t, vars = {}) {
     return shortcut.handle(url, init);
   });
   const store = storage(db);
-  const env = { ...SECRETS, SHORTCUT_API_BASE: API, STALE_AFTER_DAYS: '28', FOLLOW_UP_DAYS: '7', ...vars };
+  const env = { ...SECRETS, SHORTCUT_API_BASE: API, WARN_AFTER_DAYS: '21', CANCEL_AFTER_DAYS: '28', CANCEL_STATE_NAMES: 'Cancelled,Canceled', ...vars };
   let object = null;
   env.SLOWPOKE = { idFromName: (name) => name, get: () => (object ??= new mod.Slowpoke({ storage: store }, env)) };
   const h = {
@@ -170,7 +204,7 @@ export function setup(t, vars = {}) {
       store.alarmAt = null; // a fired alarm is gone unless the handler sets another
       await env.SLOWPOKE.get().alarm();
     },
-    // Fires every alarm due within `horizon`: retries, not next week's follow-up.
+    // Fires every alarm due within `horizon`: retries and the rest of a batch, not a cancel a week out.
     async drain(horizon = DAY) {
       const until = Date.now() + horizon;
       while (store.alarmAt !== null && store.alarmAt <= until) await h.alarm();

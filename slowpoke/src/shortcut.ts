@@ -8,6 +8,7 @@ import {
   type ShortcutOAuthTokens,
   type ShortcutWorkspaceApi,
 } from '@shortcut/client/v4';
+import { marker } from './stale';
 
 export type Credentials = {
   accessToken: string;
@@ -44,10 +45,16 @@ export type Story = {
   started_at_override: string | null;
 };
 
-// The search leaves owners out: the alarm takes them from its own re-read.
-const STORY_WITH_OWNERS_FIELDS = `${STORY_FIELDS},owners`;
-// A nested list whose inline page may not hold every owner; Slowpoke mentions only the first few anyway.
-export type StoryWithOwners = Story & { owners: { entities: { id: string }[] } };
+// The search leaves the rest out: the alarm takes it from its own re-read.
+// `workflow` is the Story's own workflow, where its cancel state must be.
+// `moved_at` is when the Story last changed workflow state.
+const STORY_DETAIL_FIELDS = `${STORY_FIELDS},owners,workflow,moved_at`;
+// `owners` is a nested list whose inline page may not hold every owner; Slowpoke mentions only the first few anyway.
+export type StoryDetail = Story & {
+  owners: { entities: { id: string }[] };
+  workflow: { id: number };
+  moved_at: string | null;
+};
 
 // `owners` can't tell a person from an agent; the member record can. `agent` is null for a person.
 const MEMBER_FIELDS = 'id,agent,mention_name,disabled';
@@ -58,18 +65,31 @@ export type Member = {
   disabled: boolean;
 };
 
+const WORKFLOW_STATE_FIELDS = 'id,name,type';
+export type WorkflowState = { id: number; name: string; type: string };
+
 // v4 lists deleted comments "with minimal information": `deleted` is true and the id may be null.
-const COMMENT_FIELDS = 'id,author,deleted,created_at,parent_comment';
+const COMMENT_FIELDS = 'id,author,deleted,created_at,parent_comment,external_id';
 type StoryComment = {
   id: number | null;
   author: { id: string } | null;
   deleted: boolean;
   created_at: string;
   parent_comment: { id: number | null } | null; // null on a top-level comment
+  external_id: string | null;
 };
 
-/** Slowpoke's thread for one start: its top-level comment, and when it last posted there. */
-export type Thread = { rootId: number; lastPostedAt: number };
+const live = (comment: StoryComment) => comment.id != null && !comment.deleted;
+
+/** Slowpoke's thread for one start: its warning, a top-level comment, and what is in the replies under it. */
+export type Thread = {
+  warningId: number;
+  warnedAt: number;
+  cancelNoticeAt: number | null;
+  noCancelStateNotice: boolean;
+  // Live replies by anyone but Slowpoke, newest first.
+  replies: { authorId: string; at: number }[];
+};
 
 const ID_ONLY_FIELDS = 'id';
 
@@ -174,11 +194,11 @@ export class ShortcutClient {
   }
 
   /** The Story as it is now, or null when it was deleted or this agent cannot see it. */
-  async getStory(workspaceId: string, credentials: Credentials, storyId: number): Promise<StoryWithOwners | null> {
+  async getStory(workspaceId: string, credentials: Credentials, storyId: number): Promise<StoryDetail | null> {
     try {
-      const { entity } = await this.#authorized(workspaceId, credentials, (ws) => ws.getStory(storyId, { fields: STORY_WITH_OWNERS_FIELDS }));
+      const { entity } = await this.#authorized(workspaceId, credentials, (ws) => ws.getStory(storyId, { fields: STORY_DETAIL_FIELDS }));
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
-      return entity as StoryWithOwners;
+      return entity as StoryDetail;
     } catch (error) {
       if (error instanceof ShortcutApiError && error.status === 404) return null;
       throw error;
@@ -198,38 +218,61 @@ export class ShortcutClient {
   }
 
   /**
-   * This agent's thread on the Story for the stint that began at `since`: its
-   * earliest live top-level comment posted at or after `since`, or null when
-   * there is none. The comments are the durable record; every page of both
-   * lists is read, and a failed page rejects rather than answer from part.
+   * This agent's thread on the Story for one start, or null when it has not
+   * warned. Its comments are found by the markers it wrote and its own
+   * author id. The comments are the durable record: every page of both lists
+   * is read, and a failed page rejects rather than answer from part.
    */
-  async findThread(workspaceId: string, credentials: Credentials, storyId: number, since: string): Promise<Thread | null> {
+  async readThread(workspaceId: string, credentials: Credentials, storyId: number, start: string): Promise<Thread | null> {
     if (!credentials.memberId) throw new Error('Missing Slowpoke member ID; cannot check prior comments');
-    const after = Date.parse(since);
-    const own = (comment: StoryComment) => comment.id != null && !comment.deleted && comment.author?.id === credentials.memberId;
+    const own = (comment: StoryComment, kind: Parameters<typeof marker>[0]) =>
+      live(comment) && comment.author?.id === credentials.memberId && comment.external_id === marker(kind, start);
     return this.#authorized(workspaceId, credentials, async (ws, client) => {
-      let root: StoryComment | null = null;
+      let warning: { id: number; at: number } | null = null;
       // The docs don't say whether this list includes replies, so skip any that it does.
       for await (const item of client.paginate(ws.listStoryComments(storyId, { fields: COMMENT_FIELDS, limit: 100 }))) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
         const comment = item as StoryComment;
         const at = Date.parse(comment.created_at);
-        if (own(comment) && comment.parent_comment == null && at >= after && (!root || at < Date.parse(root.created_at))) root = comment;
+        // If there are several, the earliest is the thread.
+        if (comment.id != null && comment.parent_comment == null && own(comment, 'warn') && !(warning && warning.at <= at)) {
+          warning = { id: comment.id, at };
+        }
       }
-      if (root?.id == null) return null;
-      let lastPostedAt = Date.parse(root.created_at);
-      for await (const item of client.paginate(ws.listStoryCommentComments(storyId, root.id, { fields: COMMENT_FIELDS, limit: 100 }))) {
+      if (!warning) return null;
+      const thread: Thread = { warningId: warning.id, warnedAt: warning.at, cancelNoticeAt: null, noCancelStateNotice: false, replies: [] };
+      for await (const item of client.paginate(ws.listStoryCommentComments(storyId, warning.id, { fields: COMMENT_FIELDS, limit: 100 }))) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
         const reply = item as StoryComment;
-        if (own(reply)) lastPostedAt = Math.max(lastPostedAt, Date.parse(reply.created_at));
+        const at = Date.parse(reply.created_at);
+        if (own(reply, 'cancel')) thread.cancelNoticeAt = Math.min(thread.cancelNoticeAt ?? at, at);
+        else if (own(reply, 'no-cancel-state')) thread.noCancelStateNotice = true;
+        else if (live(reply) && reply.author && reply.author.id !== credentials.memberId) thread.replies.push({ authorId: reply.author.id, at });
       }
-      return { rootId: root.id, lastPostedAt };
+      thread.replies.sort((a, b) => b.at - a.at);
+      return thread;
     });
   }
 
-  /** Posts a top-level comment, or a reply in the thread under `parentCommentId`. */
-  async postComment(workspaceId: string, credentials: Credentials, storyId: number, text: string, parentCommentId?: number): Promise<void> {
-    const body = parentCommentId === undefined ? { text } : { text, parent_comment_id: parentCommentId };
+  /** Every state in one workflow. */
+  async listWorkflowStates(workspaceId: string, credentials: Credentials, workflowId: number): Promise<WorkflowState[]> {
+    return this.#authorized(workspaceId, credentials, async (ws, client) => {
+      const states: WorkflowState[] = [];
+      for await (const state of client.paginate(ws.listWorkflowStatesWithinAWorkflow(workflowId, { fields: WORKFLOW_STATE_FIELDS, limit: 100 }))) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
+        states.push(state as WorkflowState);
+      }
+      return states;
+    });
+  }
+
+  /** Posts a top-level comment, or a reply in the thread under `parentCommentId`, marked with `externalId`. */
+  async postComment(workspaceId: string, credentials: Credentials, storyId: number, text: string, externalId: string, parentCommentId?: number): Promise<void> {
+    const body = { text, external_id: externalId, ...(parentCommentId === undefined ? {} : { parent_comment_id: parentCommentId }) };
     await this.#authorized(workspaceId, credentials, (ws) => ws.createStoryComment(storyId, body, { fields: ID_ONLY_FIELDS }));
+  }
+
+  async moveStory(workspaceId: string, credentials: Credentials, storyId: number, workflowStateId: number): Promise<void> {
+    await this.#authorized(workspaceId, credentials, (ws) => ws.updateStory(storyId, { workflow_state_id: workflowStateId }, { fields: ID_ONLY_FIELDS }));
   }
 }
