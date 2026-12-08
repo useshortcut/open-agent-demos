@@ -101,7 +101,12 @@ export default {
       return reject(request, 'Invalid cursor pagination');
     }
     const comments = /^\/api\/v4\/acme\/(stories|epics)\/\d+\/comments$/.test(url.pathname);
-    const allowedFields = request.method !== 'GET' ? ['id'] : comments ? ['id', 'text', 'author', 'deleted', 'external_id', 'created_at'] :
+    // Slowpoke reads its thread's replies through their own endpoint.
+    const replies = url.pathname.match(/^\/api\/v4\/acme\/stories\/(\d+)\/comments\/(\d+)\/comments$/);
+    const listed = (post, index) => ({ id: index + 1, text: post.text, external_id: post.external_id, author: { id: 'agent-member' },
+      deleted: false, created_at: post.created_at, parent_comment: post.parent_comment_id ? { id: post.parent_comment_id } : null });
+    const allowedFields = request.method !== 'GET' ? ['id'] :
+      comments || replies ? ['id', 'text', 'author', 'deleted', 'external_id', 'created_at', 'parent_comment'] :
       url.pathname.endsWith('/workflow-states') ? ['id', 'type'] :
       ['team', 'estimate', 'workflow_state', 'id', 'started', 'completed', 'archived', 'started_at', 'started_at_override'];
     if (url.searchParams.get('fields').split(',').some((field) => !allowedFields.includes(field))) {
@@ -121,21 +126,27 @@ export default {
     if (url.pathname === '/api/v4/acme/workflow-states') {
       return Response.json({ entities: [{ id: 2, type: 'started' }], current_page: 1, total_pages: 1 });
     }
+    if (replies) {
+      const [, story, parent] = replies;
+      return Response.json({ entities: posts.filter((post) => post.path === `/api/v4/acme/stories/${story}/comments` &&
+        post.parent_comment_id === Number(parent)).map(listed), current_page: 1, total_pages: 1 });
+    }
     if (comments) {
       if (!url.searchParams.has('cursor')) {
         return Response.json({ entities: [], current_page: 1, total_pages: 2,
           next_page_url: `${url.origin}${url.pathname}?cursor=opaque%2Bcursor%3D&fields=${url.searchParams.get('fields')}` });
       }
       if (url.searchParams.get('cursor') !== 'opaque+cursor=') return reject(request, 'Cursor was not preserved');
+      // Slowpoke: its comment 900 has been on Story 132 for eight days.
+      const seeded = url.pathname !== '/api/v4/acme/stories/132/comments' ? [] : [{ id: 900, author: { id: 'agent-member' },
+        deleted: false, created_at: new Date(Date.now() - 8 * 86_400_000).toISOString(), parent_comment: null }];
       return Response.json({
-        entities: posts.filter((post) => post.path === url.pathname).map((post, index) => ({
-          id: index + 1, text: post.text, external_id: post.external_id, author: { id: 'agent-member' }, deleted: false, created_at: post.created_at,
-        })), current_page: 2, total_pages: 2,
+        entities: [...seeded, ...posts.filter((post) => post.path === url.pathname).map(listed)], current_page: 2, total_pages: 2,
       });
     }
-    // Slowpoke: Story 130 has been in progress since 2020; Story 131 started just now.
+    // Slowpoke: Stories 130 and 132 have been in progress since 2020; Story 131 started just now.
     const started = (id) => ({ id, started: true, completed: false, archived: false,
-      started_at: id === 130 ? '2020-01-01T12:00:00Z' : new Date().toISOString(), started_at_override: null });
+      started_at: id === 131 ? new Date().toISOString() : '2020-01-01T12:00:00Z', started_at_override: null });
     if (search) {
       if (!url.searchParams.has('cursor')) {
         if (url.searchParams.get('query') !== 'is:started') return reject(request, 'Unexpected search');
@@ -143,9 +154,10 @@ export default {
           next_page_url: `${url.origin}${url.pathname}?cursor=opaque%2Bcursor%3D&fields=${url.searchParams.get('fields')}` });
       }
       if (url.searchParams.get('cursor') !== 'opaque+cursor=') return reject(request, 'Cursor was not preserved');
-      return Response.json({ entities: [started(131)], current_page: 2, total_pages: 2 });
+      return Response.json({ entities: [started(131), started(132)], current_page: 2, total_pages: 2 });
     }
-    if (url.pathname === '/api/v4/acme/stories/130') return Response.json({ entity: started(130) });
+    const slowpokeStory = url.pathname.match(/^\/api\/v4\/acme\/stories\/(130|132)$/);
+    if (slowpokeStory) return Response.json({ entity: started(Number(slowpokeStory[1])) });
     if (url.pathname === '/api/v4/acme/stories/124') {
       return Response.json({ entity: { id: 124, team: null, estimate: 0, workflow_state: { id: 2 } } });
     }

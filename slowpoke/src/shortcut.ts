@@ -45,13 +45,17 @@ export type Story = {
 };
 
 // v4 lists deleted comments "with minimal information": `deleted` is true and the id may be null.
-const COMMENT_FIELDS = 'id,author,deleted,created_at';
+const COMMENT_FIELDS = 'id,author,deleted,created_at,parent_comment';
 type StoryComment = {
   id: number | null;
   author: { id: string } | null;
   deleted: boolean;
   created_at: string;
+  parent_comment: { id: number | null } | null; // null on a top-level comment
 };
+
+/** Slowpoke's thread for one start: its top-level comment, and when it last posted there. */
+export type Thread = { rootId: number; lastPostedAt: number };
 
 const ID_ONLY_FIELDS = 'id';
 
@@ -167,27 +171,40 @@ export class ShortcutClient {
     }
   }
 
+
   /**
-   * Whether this agent already has a live comment on the Story posted at or
-   * after `since`. The comments are the durable record; the scan reads every
-   * page and rejects rather than answer from a partial list.
+   * This agent's thread on the Story for the stint that began at `since`: its
+   * earliest live top-level comment posted at or after `since`, or null when
+   * there is none. The comments are the durable record; every page of both
+   * lists is read, and a failed page rejects rather than answer from part.
    */
-  async hasOwnCommentSince(workspaceId: string, credentials: Credentials, storyId: number, since: string): Promise<boolean> {
+  async findThread(workspaceId: string, credentials: Credentials, storyId: number, since: string): Promise<Thread | null> {
     if (!credentials.memberId) throw new Error('Missing Slowpoke member ID; cannot check prior comments');
     const after = Date.parse(since);
+    const own = (comment: StoryComment) => comment.id != null && !comment.deleted && comment.author?.id === credentials.memberId;
     return this.#authorized(workspaceId, credentials, async (ws, client) => {
-      const comments = client.paginate(ws.listStoryComments(storyId, { fields: COMMENT_FIELDS, limit: 100 }));
-      for await (const item of comments) {
+      let root: StoryComment | null = null;
+      // The docs don't say whether this list includes replies, so skip any that it does.
+      for await (const item of client.paginate(ws.listStoryComments(storyId, { fields: COMMENT_FIELDS, limit: 100 }))) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
         const comment = item as StoryComment;
-        if (comment.id != null && !comment.deleted && comment.author?.id === credentials.memberId &&
-            Date.parse(comment.created_at) >= after) return true;
+        const at = Date.parse(comment.created_at);
+        if (own(comment) && comment.parent_comment == null && at >= after && (!root || at < Date.parse(root.created_at))) root = comment;
       }
-      return false;
+      if (root?.id == null) return null;
+      let lastPostedAt = Date.parse(root.created_at);
+      for await (const item of client.paginate(ws.listStoryCommentComments(storyId, root.id, { fields: COMMENT_FIELDS, limit: 100 }))) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
+        const reply = item as StoryComment;
+        if (own(reply)) lastPostedAt = Math.max(lastPostedAt, Date.parse(reply.created_at));
+      }
+      return { rootId: root.id, lastPostedAt };
     });
   }
 
-  async postComment(workspaceId: string, credentials: Credentials, storyId: number, text: string): Promise<void> {
-    await this.#authorized(workspaceId, credentials, (ws) => ws.createStoryComment(storyId, { text }, { fields: ID_ONLY_FIELDS }));
+  /** Posts a top-level comment, or a reply in the thread under `parentCommentId`. */
+  async postComment(workspaceId: string, credentials: Credentials, storyId: number, text: string, parentCommentId?: number): Promise<void> {
+    const body = parentCommentId === undefined ? { text } : { text, parent_comment_id: parentCommentId };
+    await this.#authorized(workspaceId, credentials, (ws) => ws.createStoryComment(storyId, body, { fields: ID_ONLY_FIELDS }));
   }
 }

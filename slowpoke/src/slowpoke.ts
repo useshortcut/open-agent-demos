@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { ShortcutApiError, ShortcutClient, type Credentials } from './shortcut';
-import { commentText, inProgress, isStale, storyStart } from './stale';
+import { commentText, followUpAt, inProgress, isStale, parseDays, replyText, storyStart } from './stale';
 
 export type Env = {
   SLOWPOKE: DurableObjectNamespace<Slowpoke>;
@@ -8,14 +8,32 @@ export type Env = {
   CLIENT_SECRET: string;
   REDIRECT_URI: string;
   STALE_AFTER_DAYS: string;
+  FOLLOW_UP_DAYS: string;
   SHORTCUT_API_BASE?: string; // for local testing; defaults to production
 };
+
+export type Settings = { staleAfterDays: number; followUpDays: number };
+
+/**
+ * The day counts from wrangler.toml `[vars]`, or null after logging each bad
+ * one. Every entry point reads them here, the alarm included, because the
+ * runtime calls the alarm with no arguments.
+ */
+export function readSettings(env: Env): Settings | null {
+  const staleAfterDays = parseDays(env.STALE_AFTER_DAYS);
+  const followUpDays = parseDays(env.FOLLOW_UP_DAYS);
+  for (const [name, days] of [['STALE_AFTER_DAYS', staleAfterDays], ['FOLLOW_UP_DAYS', followUpDays]] as const) {
+    if (days === null) console.error(`${name} must be a positive whole number of days; skipping this run`, { value: env[name] ?? null });
+  }
+  return staleAfterDays === null || followUpDays === null ? null : { staleAfterDays, followUpDays };
+}
 
 // One initial attempt plus five retries.
 const MAX_ATTEMPTS = 6;
 // Workers on the free plan allow 50 subrequests per invocation. A Story costs
-// up to three (read it, scan its comments, post) plus a possible token
-// refresh, so one alarm takes at most ten and leaves the rest for the next.
+// up to four (read it, list its comments, list the thread's replies, post),
+// one page each, plus a possible token refresh: 10 × (4 + 1) = 50 at most.
+// One alarm takes ten and leaves the rest for the next.
 const STORIES_PER_ALARM = 10;
 
 type Nudge = {
@@ -28,7 +46,8 @@ type Nudge = {
 /**
  * One instance for the whole deployment. It owns the credentials, so token
  * refresh and writes stay serialized, and a queue of nudges: one row per
- * Story and start that the daily sweep found stale.
+ * Story and start that the daily sweep found stale. A row stays pending,
+ * due at its next follow-up, for as long as the Story stays stale.
  */
 export class Slowpoke extends DurableObject<Env> {
   private readonly sql: SqlStorage;
@@ -39,8 +58,7 @@ export class Slowpoke extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec('CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, credentials TEXT NOT NULL)');
-    // status: 'pending' (due at next_attempt_at), 'done' (commented, or already
-    // had a comment for this start), 'exhausted' (gave up; kept, never retried).
+    // status: 'pending' (due at next_attempt_at), 'exhausted' (gave up; kept, never retried).
     this.sql.exec(`CREATE TABLE IF NOT EXISTS nudges (
       workspace_id TEXT NOT NULL, story_id INTEGER NOT NULL, started_at TEXT NOT NULL,
       status TEXT NOT NULL, attempts INTEGER NOT NULL, next_attempt_at INTEGER,
@@ -89,7 +107,7 @@ export class Slowpoke extends DurableObject<Env> {
 
   /**
    * Finds every Story in progress for more than `days` days and queues one
-   * nudge per Story and start. The search index can lag, so it only nominates:
+   * row per Story and start. The search index can lag, so it only nominates:
    * the alarm re-reads each Story before it posts.
    */
   async sweep(days: number): Promise<void> {
@@ -113,8 +131,8 @@ export class Slowpoke extends DurableObject<Env> {
         for (const [storyId, start] of stale.values()) {
           this.sql.exec("INSERT OR IGNORE INTO nudges VALUES (?, ?, ?, 'pending', 0, ?)", id, storyId, start, now);
         }
-        // Keep only what is stale today. A done row for a Story that is still
-        // stale stays, so that Story is never checked again for this start.
+        // Keep only what is stale today. A row for a Story still stale keeps its
+        // next_attempt_at, so a sweep never brings a follow-up forward.
         for (const row of this.sql.exec<{ story_id: number; started_at: string }>(
           'SELECT story_id, started_at FROM nudges WHERE workspace_id = ?', id).toArray()) {
           if (!stale.has(`${row.story_id}:${row.started_at}`)) {
@@ -129,19 +147,22 @@ export class Slowpoke extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     return this.exclusive(async () => {
+      const settings = readSettings(this.env);
+      // No new alarm: the next sweep with good settings schedules one.
+      if (!settings) return;
       try {
         const due = this.sql.exec<Nudge>(
           "SELECT workspace_id, story_id, started_at, attempts FROM nudges WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT ?",
           Date.now(), STORIES_PER_ALARM).toArray();
         const workspaces = new Map(this.workspaces().map(({ id, credentials }) => [id, credentials]));
-        for (const nudge of due) await this.attempt(nudge, workspaces.get(nudge.workspace_id));
+        for (const nudge of due) await this.attempt(nudge, workspaces.get(nudge.workspace_id), settings.followUpDays);
       } finally {
         await this.schedule();
       }
     });
   }
 
-  private async attempt(nudge: Nudge, credentials: Credentials | undefined) {
+  private async attempt(nudge: Nudge, credentials: Credentials | undefined, followUpDays: number) {
     const key = [nudge.workspace_id, nudge.story_id, nudge.started_at];
     const set = (assignments: string, ...values: (string | number | null)[]) =>
       this.sql.exec(`UPDATE nudges SET ${assignments} WHERE workspace_id = ? AND story_id = ? AND started_at = ?`, ...values, ...key);
@@ -164,14 +185,23 @@ export class Slowpoke extends DurableObject<Env> {
         console.log('Slowpoke skipped a Story no longer stale', log);
         return;
       }
-      // The comment scan runs right before every post, so a rerun posts nothing twice.
-      if (await this.client.hasOwnCommentSince(nudge.workspace_id, credentials, nudge.story_id, nudge.started_at)) {
-        console.log('Story already nudged for this start', log);
-      } else {
+      // The thread is read right before every post, so a rerun posts nothing twice.
+      const thread = await this.client.findThread(nudge.workspace_id, credentials, nudge.story_id, nudge.started_at);
+      // Shortcut stamps a comment while handling the post, so the time after
+      // the response is never earlier than its created_at: no early wake-up.
+      let lastPostedAt: number;
+      if (!thread) {
         await this.client.postComment(nudge.workspace_id, credentials, nudge.story_id, commentText(nudge.started_at, Date.now()));
+        lastPostedAt = Date.now();
         console.log('Slowpoke nudged a Story', log);
+      } else if (Date.now() >= followUpAt(thread.lastPostedAt, followUpDays)) {
+        await this.client.postComment(nudge.workspace_id, credentials, nudge.story_id, replyText(nudge.started_at, Date.now()), thread.rootId);
+        lastPostedAt = Date.now();
+        console.log('Slowpoke followed up on a Story', log);
+      } else {
+        lastPostedAt = thread.lastPostedAt;
       }
-      set("status = 'done', next_attempt_at = NULL");
+      set("status = 'pending', attempts = 0, next_attempt_at = ?", followUpAt(lastPostedAt, followUpDays));
     } catch (error) {
       const exhausted = attempts >= MAX_ATTEMPTS;
       set('status = ?, next_attempt_at = ?', exhausted ? 'exhausted' : 'pending',

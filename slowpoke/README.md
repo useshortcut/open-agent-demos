@@ -1,8 +1,12 @@
 # Slowpoke
 
-A Shortcut agent that comments on Stories that have been **in progress for four weeks or more**:
+A Shortcut agent that comments on Stories that have been **in progress for more than four weeks**:
 
 > This Story has been in progress for 41 days, since Oct 28, 2026. If it's still moving, a quick update here helps; if it's stuck, consider splitting it or noting what's blocking it.
+
+Then, **every week** while the Story stays in progress, it replies in that comment's thread:
+
+> Still in progress: 48 days since Oct 28, 2026.
 
 It never changes the Story. The comment notifies the Story's followers, which include its owners and requester by default, so it mentions no one. For agents that react to webhooks, see [Team Cop](../team-cop) and [Estimate Guardian](../estimate-guardian). For the platform itself, see [docs/open-agents.md](../docs/open-agents.md).
 
@@ -13,10 +17,12 @@ Time passing sends no webhook, so a Cloudflare Cron Trigger drives Slowpoke inst
 - Once a day (`0 14 * * *`, 14:00 UTC) it searches each connected workspace for `is:started` Stories and reads every page of the results. Search has no operator for a start date, so Slowpoke filters the results itself.
 - A Story is in progress when it is started, not completed, and not archived. Its start is `started_at_override` when that is set, and `started_at` otherwise. A Story whose start is more than `STALE_AFTER_DAYS` days ago is stale. `STALE_AFTER_DAYS` is set in `wrangler.toml` and defaults to 28.
 - Each stale Story and start goes into a queue in a SQLite Durable Object. The search index can lag, so a Durable Object alarm re-reads each Story before acting. If the Story is finished, archived, deleted, or has a new start, Slowpoke drops it.
-- Slowpoke comments once per start. Before it posts, it reads every comment on the Story and looks for one it wrote at or after the start. The comments are the record. If the Story already has one, Slowpoke posts nothing. A failed comment scan never counts as "no comment".
-- If restarting a Story resets its start, the new start gets its own comment once it is stale. If not, the Story gets one comment in all.
-- One alarm handles at most ten Stories and schedules the rest. The Workers free plan allows 50 subrequests per invocation, and each Story takes up to three plus a possible token refresh.
-- A failed Story is retried up to five times with backoff, then kept in SQLite with no further alarms. A later sweep does not reset that cap.
+- The comments are the record. Before it posts, Slowpoke reads every comment on the Story and looks for its own earliest top-level comment posted at or after the start. That comment starts its thread. With no thread, Slowpoke posts the first comment. With one, it reads the thread's replies, and it replies when its own latest comment in the thread is at least `FOLLOW_UP_DAYS` days old. Replies from other people do not reset that clock. A failed read never counts as "no comment".
+- After each check the Story stays queued, due again `FOLLOW_UP_DAYS` days after Slowpoke's latest comment in the thread. The daily search drops it once it is no longer stale, and so does the alarm if it sees the change first.
+- If someone deletes Slowpoke's first comment, the next check starts a new thread.
+- If restarting a Story resets its start, the new start gets its own thread once it is stale. If not, the Story keeps one thread.
+- One alarm handles at most ten Stories and schedules the rest. The Workers free plan allows 50 subrequests per invocation, and each Story takes up to four (read it, list its comments, list the thread's replies, post) plus a possible token refresh.
+- A failed check is retried up to five times with backoff. After that the Story stays in SQLite with no further alarms, so it gets no more follow-ups for that start. A later sweep does not reset that cap.
 - If one workspace's search fails, Slowpoke logs the failure and leaves that workspace's queue unchanged. The other workspaces still run.
 - Slowpoke is TypeScript on one SQLite Durable Object, with no Hono and no KV. It uses `@shortcut/client` for API calls, pagination, and token refresh through its `refresh.run` callback.
 
@@ -59,7 +65,7 @@ Requires Node 22.13 or newer and a Cloudflare account. From this directory:
 
 5. Run `npm run tail` and look for `Slowpoke connected` with `scopes: ['read', 'comment-write']`. `GET /` is only a health check. Workspace and queue details are in the logs.
 
-To change the threshold, edit `STALE_AFTER_DAYS` in `wrangler.toml` and deploy again. A value that is not a positive whole number makes Slowpoke log an error and skip the run.
+Two settings in `wrangler.toml` control the timing. `STALE_AFTER_DAYS` (default 28) is how long a Story is in progress before the first comment. `FOLLOW_UP_DAYS` (default 7) is the time between replies. To change either, edit it and deploy again. If either value is not a positive whole number, Slowpoke logs an error and skips the run. Follow-ups that come due wait until a run with good values.
 
 ## Try it
 
@@ -89,7 +95,7 @@ npm run test:runtime
 npm run deploy:check
 ```
 
-The tests cover the stale rule and its threshold, the start override, one comment per start across runs and restarts, which existing comments count, search pagination and a failed page, Stories that change between the sweep and the alarm, the retry cap, the ten-Story batch, a bad `STALE_AFTER_DAYS`, token refresh, and the OAuth callback. `test:runtime` runs the real cron handler in local `workerd`. The deploy check bundles the Worker without publishing it.
+The tests cover the stale rule and its threshold, the start override, one thread per start across runs and restarts, which existing comments count, weekly replies and the comment that sets their clock, a deleted first comment, search pagination and a failed page, Stories that change or finish between checks, the retry cap, the ten-Story batch, bad settings, token refresh, and the OAuth callback. `test:runtime` runs the real cron handler in local `workerd`, including a threaded reply. The deploy check bundles the Worker without publishing it.
 
 ## Logging
 

@@ -10,6 +10,8 @@ crons = ["0 14 * * *"]
 [vars]
 # A Story in progress for more than this many days gets a comment.
 STALE_AFTER_DAYS = "28"
+# After that, it replies in the same thread every this many days while the Story stays in progress.
+FOLLOW_UP_DAYS = "7"
 
 # Created automatically on the first deploy; no namespace IDs to paste.
 [[durable_objects.bindings]]

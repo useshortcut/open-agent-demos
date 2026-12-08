@@ -30,7 +30,7 @@ function mockShortcut(requests) {
   const s = {
     // id -> { id, started, completed, archived, started_at, started_at_override }
     stories: new Map(),
-    // id -> [{ id, author: { id }, deleted, created_at }]
+    // id -> [{ id, author: { id }, deleted, created_at, parent_comment }], replies included
     comments: new Map(),
     pageSize: 100,
     failSearchPage: null, // 2 fails the second page
@@ -41,10 +41,13 @@ function mockShortcut(requests) {
   };
   const story = (fields) => ({ completed: false, archived: false, started: true, started_at_override: null, ...fields });
   s.add = (id, fields) => { s.stories.set(id, story({ id, ...fields })); return s.stories.get(id); };
-  s.comment = (storyId, author, createdAt, deleted = false) => {
+  // Returns the new comment's id. A deleted comment lists with a null id.
+  s.comment = (storyId, author, createdAt, { deleted = false, parent = null } = {}) => {
     const list = s.comments.get(storyId) ?? [];
-    list.push({ id: deleted ? null : list.length + 1, author: { id: author }, deleted, created_at: createdAt });
+    const id = list.length + 1;
+    list.push({ id: deleted ? null : id, author: { id: author }, deleted, created_at: createdAt, parent_comment: parent ? { id: parent } : null });
     s.comments.set(storyId, list);
+    return id;
   };
   s.postedOn = (id) => s.posts.filter((post) => post.storyId === id);
 
@@ -75,19 +78,25 @@ function mockShortcut(requests) {
       return json({ entities, current_page: page, total_pages: Math.max(1, Math.ceil(all.length / s.pageSize)),
         ...(more ? { next_page_url: `${API}/api/v4/acme/stories/search?cursor=${page + 1}&fields=${fields}` } : {}) });
     }
-    const match = url.pathname.match(/^\/api\/v4\/acme\/stories\/(\d+)(\/comments)?$/);
+    const match = url.pathname.match(/^\/api\/v4\/acme\/stories\/(\d+)(\/comments(?:\/(\d+)\/comments)?)?$/);
     assert.ok(match, `unexpected request ${method} ${url.pathname}`);
     const id = Number(match[1]);
+    if (match[3]) {
+      assert.equal(method, 'GET', 'Replies are posted to the Story with parent_comment_id');
+      const replies = (s.comments.get(id) ?? []).filter((item) => item.parent_comment?.id === Number(match[3]));
+      return json({ entities: replies, current_page: 1, total_pages: 1 });
+    }
     if (match[2] && method === 'POST') {
       if (s.fail.post) return json({ message: 'private failure' }, s.fail.post);
       assert.equal(fields, 'id');
-      const { text } = JSON.parse(String(init.body));
-      s.posts.push({ storyId: id, text });
-      s.comment(id, AGENT, new Date(Date.now()).toISOString());
-      return json({ entity: { id: s.comments.get(id).length } });
+      const { text, parent_comment_id: parent } = JSON.parse(String(init.body));
+      const commentId = s.comment(id, AGENT, new Date(Date.now()).toISOString(), { parent });
+      s.posts.push({ storyId: id, text, parent, at: Date.now() });
+      return json({ entity: { id: commentId } });
     }
     if (match[2]) {
       if (s.fail.comments) return json({ message: 'private failure' }, s.fail.comments);
+      // Whether v4 lists replies here is undocumented; list them, as the harder case.
       return json({ entities: s.comments.get(id) ?? [], current_page: 1, total_pages: 1 });
     }
     if (s.fail.getStory) return json({ message: 'private failure' }, s.fail.getStory);
@@ -121,7 +130,7 @@ export function setup(t, vars = {}) {
     return shortcut.handle(url, init);
   });
   const store = storage(db);
-  const env = { ...SECRETS, SHORTCUT_API_BASE: API, STALE_AFTER_DAYS: '28', ...vars };
+  const env = { ...SECRETS, SHORTCUT_API_BASE: API, STALE_AFTER_DAYS: '28', FOLLOW_UP_DAYS: '7', ...vars };
   let object = null;
   env.SLOWPOKE = { idFromName: (name) => name, get: () => (object ??= new mod.Slowpoke({ storage: store }, env)) };
   const h = {
@@ -137,9 +146,14 @@ export function setup(t, vars = {}) {
       const at = store.alarmAt;
       assert.notEqual(at, null, 'no alarm is scheduled');
       if (at > Date.now()) t.mock.timers.tick(at - Date.now());
+      store.alarmAt = null; // a fired alarm is gone unless the handler sets another
       await env.SLOWPOKE.get().alarm();
     },
-    async drain() { while (store.alarmAt !== null) await h.alarm(); },
+    // Fires every alarm due within `horizon`: retries, not next week's follow-up.
+    async drain(horizon = DAY) {
+      const until = Date.now() + horizon;
+      while (store.alarmAt !== null && store.alarmAt <= until) await h.alarm();
+    },
     // Drops the object, keeping its storage, as an eviction or deploy would.
     restart() { object = null; },
     count: (method, pattern) => requests.filter((r) => r.method === method && pattern.test(r.path)).length,

@@ -47,7 +47,7 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
     import { Slowpoke as OriginalSlowpoke } from ${entry};
     export class Slowpoke extends OriginalSlowpoke {
       fetch() {
-        return Response.json(this.ctx.storage.sql.exec("SELECT story_id, status FROM nudges").toArray());
+        return Response.json(this.ctx.storage.sql.exec("SELECT story_id, status, attempts, next_attempt_at FROM nudges ORDER BY story_id").toArray());
       }
     }` : demo === 'team-cop' ? `
     import { TeamCop as OriginalTeamCop } from ${entry};
@@ -184,27 +184,33 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
       assert.equal(second.patches.length, 1, 'Existing warning suppresses another revert');
       assert.equal(second.requests.filter((item) => item.query.includes('cursor=')).length, 2);
     } else if (demo === 'slowpoke') {
-      // The mock's search finds Story 130, started in 2020, and Story 131, started now.
+      // The mock's search finds Stories 130 and 132, started in 2020, and Story 131, started now.
+      // Story 132 already has Slowpoke's comment from eight days ago, so it gets a reply.
       const worker = await mf.getWorker(config.name);
       const namespace = await mf.getDurableObjectNamespace('SLOWPOKE', config.name);
       const coordinator = namespace.get(namespace.idFromName('slowpoke'));
       const nudges = async () => (await coordinator.fetch('https://smoke.internal/nudges')).json();
       const run = async () => assert.equal((await worker.scheduled({ cron: config.triggers.crons[0] })).outcome, 'ok');
       await run();
-      await eventually(nudges, (rows) => rows.length === 1 && rows[0].status === 'done', 'Slowpoke alarm completion');
+      // Each checked row waits for its next follow-up, about a week out.
+      const nextWeek = (rows) => rows.length === 2 && rows.every((row) => row.status === 'pending' && row.attempts === 0 &&
+        row.next_attempt_at > Date.now() + 6 * 86_400_000);
+      await eventually(nudges, nextWeek, 'Slowpoke alarm completion');
+      const scheduled = await nudges();
       let state = await results();
-      assert.equal(state.posts.length, 1);
-      assert.equal(state.posts[0].path, '/api/v4/acme/stories/130/comments');
+      assert.deepEqual(state.posts.map((post) => [post.path, post.parent_comment_id]),
+        [['/api/v4/acme/stories/130/comments', undefined], ['/api/v4/acme/stories/132/comments', 900]]);
       assert.match(state.posts[0].text, /^This Story has been in progress for \d+ days, since Jan 1, 2020\./);
+      assert.match(state.posts[1].text, /^Still in progress: \d+ days since Jan 1, 2020\.$/);
       assert.equal(state.requests.filter((item) => item.path === '/api/v4/acme/stories/search' && item.query.includes('cursor=')).length, 1);
       // Evict the object: its queue must survive, and the second run posts nothing.
       await mf.unsafeEvictDurableObject(config.name, 'Slowpoke', { name: 'slowpoke' });
       await run();
-      assert.deepEqual(await nudges(), [{ story_id: 130, status: 'done' }]);
+      assert.deepEqual(await nudges(), scheduled);
       state = await results();
-      assert.equal(state.posts.length, 1);
-      assert.equal(state.requests.filter((item) => item.path.startsWith('/api/v4/acme/stories/13')).length, 4,
-        'Only the first run reads Story 130, scans its two comment pages, and posts');
+      assert.equal(state.posts.length, 2);
+      assert.equal(state.requests.filter((item) => item.path.startsWith('/api/v4/acme/stories/13')).length, 9,
+        'Only the first run reads each stale Story and both comment pages, lists 132\'s replies, and posts');
     } else if (demo === 'quote-agent') {
       const assigned = { trigger: { type: 'assigned', entity_type: 'story', entity_id: '123' } };
       await Promise.all([deliver('assigned', assigned), deliver('assigned', assigned)]);

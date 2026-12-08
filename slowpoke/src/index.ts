@@ -1,5 +1,4 @@
-import { parseStaleAfterDays } from './stale';
-import type { Env } from './slowpoke';
+import { readSettings, type Env } from './slowpoke';
 
 export { Slowpoke } from './slowpoke';
 
@@ -28,15 +27,12 @@ export default {
   },
 
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    const days = parseStaleAfterDays(env.STALE_AFTER_DAYS);
-    if (days === null) {
-      console.error('STALE_AFTER_DAYS must be a positive whole number of days; skipping this run', { value: env.STALE_AFTER_DAYS ?? null });
-      return;
-    }
+    const settings = readSettings(env);
+    if (!settings) return;
     if (!configured(env)) {
       console.error("Configure Slowpoke's Cloudflare secrets first; skipping this run");
       return;
     }
-    await slowpoke(env).sweep(days);
+    await slowpoke(env).sweep(settings.staleAfterDays);
   },
 } satisfies ExportedHandler<Env>;

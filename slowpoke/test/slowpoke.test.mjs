@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { AGENT, DAY, daysAgo, setup } from './harness.mjs';
+import { AGENT, DAY, NOW, daysAgo, setup } from './harness.mjs';
 
 async function connected(t, vars) {
   const h = setup(t, vars);
@@ -24,7 +24,7 @@ it('comments on Stories in progress for more than 28 days, counting from the sta
   assert.deepEqual(h.shortcut.posts.map((post) => post.storyId).sort(), [1, 3, 6]);
   assert.equal(h.shortcut.postedOn(1)[0].text, "This Story has been in progress for 41 days, since Oct 28, 2026. If it's still moving, a quick update here helps; if it's stuck, consider splitting it or noting what's blocking it.");
   assert.match(h.shortcut.postedOn(6)[0].text, /in progress for 30 days/);
-  assert.equal(h.storage.alarmAt, null);
+  assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 7 * DAY, 'The next check is a week after the comments');
 });
 
 it('posts one comment per start, across sweeps, alarms, and restarts', async (t) => {
@@ -32,10 +32,12 @@ it('posts one comment per start, across sweeps, alarms, and restarts', async (t)
   const story = h.shortcut.add(1, { started_at: daysAgo(40) });
   await h.cron();
   await h.drain();
+  const followUp = h.storage.alarmAt;
   t.mock.timers.tick(DAY);
   h.restart();
   await h.cron();
-  assert.equal(h.storage.alarmAt, null, 'A Story already nudged for this start is not checked again');
+  await h.drain();
+  assert.equal(h.storage.alarmAt, followUp, 'A sweep does not bring the follow-up forward');
   assert.equal(h.shortcut.posts.length, 1);
 
   // Restarted after the comment: a new start is a new stint, and gets its own comment once it is stale.
@@ -45,7 +47,67 @@ it('posts one comment per start, across sweeps, alarms, and restarts', async (t)
   await h.drain();
   await h.cron();
   await h.drain();
-  assert.equal(h.shortcut.posts.length, 2);
+  assert.deepEqual(h.shortcut.posts.map((post) => post.parent), [undefined, undefined], 'Each start gets its own top-level comment');
+});
+
+it('replies in its thread once a week has passed since its last comment there, and not before', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: '2026-10-28T09:00:00Z' });
+  const root = h.shortcut.comment(1, AGENT, daysAgo(6));
+  await h.cron();
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 0, 'Six days after its comment, Slowpoke waits');
+  assert.equal(h.storage.alarmAt, NOW + DAY);
+
+  await h.alarm();
+  assert.deepEqual(h.shortcut.posts, [{ storyId: 1, parent: root, text: 'Still in progress: 42 days since Oct 28, 2026.', at: NOW + DAY }]);
+  assert.equal(h.storage.alarmAt, NOW + 8 * DAY, 'The latest reply, not the thread root, sets the clock');
+  h.restart();
+  await h.alarm();
+  assert.deepEqual(h.shortcut.posts.map((post) => [post.parent, post.at]), [[root, NOW + DAY], [root, NOW + 8 * DAY]]);
+});
+
+it("counts only its own live comments in the thread: another member's reply does not reset the clock", async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(60) });
+  const root = h.shortcut.comment(1, AGENT, daysAgo(20));
+  h.shortcut.comment(1, AGENT, daysAgo(15)); // a second top-level comment: the earliest is the thread
+  h.shortcut.comment(1, AGENT, daysAgo(10), { parent: root });
+  h.shortcut.comment(1, 'someone-else', daysAgo(1), { parent: root });
+  h.shortcut.comment(1, AGENT, daysAgo(2), { parent: root, deleted: true });
+  h.shortcut.add(2, { started_at: daysAgo(60) });
+  const root2 = h.shortcut.comment(2, AGENT, daysAgo(20));
+  h.shortcut.comment(2, AGENT, daysAgo(3), { parent: root2 });
+  await h.cron();
+  await h.drain();
+  assert.deepEqual(h.shortcut.posts.map((post) => [post.storyId, post.parent]), [[1, root]]);
+});
+
+it('starts a new thread when its first comment was deleted', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  const root = h.shortcut.comment(1, AGENT, daysAgo(10), { deleted: true });
+  h.shortcut.comment(1, AGENT, daysAgo(3), { parent: root });
+  await h.cron();
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 1);
+  assert.equal(h.shortcut.posts[0].parent, undefined);
+  assert.match(h.shortcut.posts[0].text, /^This Story has been in progress for 40 days/);
+});
+
+it('stops following up once the Story is finished, whether the sweep or the alarm sees it first', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  h.shortcut.add(2, { started_at: daysAgo(40) });
+  await h.cron();
+  await h.drain();
+  h.shortcut.stories.get(1).completed = true;
+  t.mock.timers.tick(DAY);
+  await h.cron();
+  h.shortcut.stories.get(2).completed = true;
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 2, 'Only the first comments');
+  assert.equal(h.storage.alarmAt, null, 'No rows are left');
 });
 
 it('reads its own comments to decide: an earlier stint does not count, nor does another member or a deleted comment', async (t) => {
@@ -53,7 +115,7 @@ it('reads its own comments to decide: an earlier stint does not count, nor does 
   h.shortcut.add(1, { started_at: daysAgo(40) });
   h.shortcut.comment(1, AGENT, daysAgo(41)); // before this start
   h.shortcut.comment(1, 'someone-else', daysAgo(1));
-  h.shortcut.comment(1, AGENT, daysAgo(1), true); // deleted
+  h.shortcut.comment(1, AGENT, daysAgo(1), { deleted: true });
   h.shortcut.add(2, { started_at: daysAgo(40) });
   h.shortcut.comment(2, AGENT, daysAgo(2)); // after this start: posted before local state was lost
   await h.cron();
@@ -121,27 +183,47 @@ it('handles at most ten Stories per alarm and schedules the rest', async (t) => 
   assert.notEqual(h.storage.alarmAt, null);
   await h.alarm();
   assert.equal(h.shortcut.posts.length, 12);
-  assert.equal(h.storage.alarmAt, null);
+  assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 7 * DAY);
 });
 
-for (const value of ['four weeks', '0', '-3', '2.5', '', undefined]) {
-  it(`skips the run and says why when STALE_AFTER_DAYS is ${JSON.stringify(value)}`, async (t) => {
-    const h = await connected(t, { STALE_AFTER_DAYS: value });
-    h.shortcut.add(1, { started_at: daysAgo(400) });
-    const before = h.requests.length;
-    await h.cron();
-    assert.equal(h.requests.length, before);
-    assert.match(JSON.stringify(h.logs), /STALE_AFTER_DAYS must be a positive whole number/);
-  });
+for (const name of ['STALE_AFTER_DAYS', 'FOLLOW_UP_DAYS']) {
+  for (const value of ['four weeks', '0', '-3', '2.5', '', undefined]) {
+    it(`skips the run and says why when ${name} is ${JSON.stringify(value)}`, async (t) => {
+      const h = await connected(t, { [name]: value });
+      h.shortcut.add(1, { started_at: daysAgo(400) });
+      const before = h.requests.length;
+      await h.cron();
+      assert.equal(h.requests.length, before);
+      assert.match(JSON.stringify(h.logs), new RegExp(`${name} must be a positive whole number`));
+    });
+  }
 }
 
-it('reads the threshold from STALE_AFTER_DAYS', async (t) => {
-  const h = await connected(t, { STALE_AFTER_DAYS: '7' });
+it('skips a due follow-up while FOLLOW_UP_DAYS is bad, and resumes at the next sweep after a fix', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  await h.cron();
+  await h.drain();
+  h.env.FOLLOW_UP_DAYS = 'weekly';
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 1);
+  assert.equal(h.storage.alarmAt, null);
+  assert.match(JSON.stringify(h.logs), /FOLLOW_UP_DAYS must be a positive whole number/);
+  h.env.FOLLOW_UP_DAYS = '7';
+  await h.cron();
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 2);
+  assert.equal(h.shortcut.posts[1].parent, 1);
+});
+
+it('reads the threshold from STALE_AFTER_DAYS and the interval from FOLLOW_UP_DAYS', async (t) => {
+  const h = await connected(t, { STALE_AFTER_DAYS: '7', FOLLOW_UP_DAYS: '3' });
   h.shortcut.add(1, { started_at: daysAgo(8) });
   h.shortcut.add(2, { started_at: daysAgo(6) });
   await h.cron();
   await h.drain();
   assert.deepEqual(h.shortcut.posts.map((post) => post.storyId), [1]);
+  assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 3 * DAY);
 });
 
 it('persists a refreshed token, so the next run after a restart uses it', async (t) => {
