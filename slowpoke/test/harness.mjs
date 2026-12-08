@@ -37,7 +37,7 @@ function mockShortcut(requests) {
     pageSize: 100,
     failSearchPage: null, // 2 fails the second page
     fail: {}, // 'getStory' | 'post' | 'comments' -> HTTP status, every time
-    expiresAt: '2099-01-01T00:00:00Z',
+    expiresAt: '2099-01-01T00:00:00Z', // of the token a code exchange returns; a refreshed one lasts
     tokens: 0,
     posts: [],
   };
@@ -64,15 +64,19 @@ function mockShortcut(requests) {
       const body = new URLSearchParams(String(init.body));
       s.tokens++;
       const grant = body.get('grant_type');
-      if (grant === 'authorization_code' && body.get('code') !== 'good-code') return json({ error: 'invalid_grant', error_description: 'private detail' }, 400);
+      // 'good-code' installs the workspace every test uses; 'beta-code' installs a second, empty one.
+      const workspace = { 'good-code': ['workspace', 'acme'], 'beta-code': ['beta', 'beta'] }[body.get('code')];
+      if (grant === 'authorization_code' && !workspace) return json({ error: 'invalid_grant', error_description: 'private detail' }, 400);
       return json({
-        access_token: `access-${s.tokens}`, refresh_token: `refresh-${s.tokens}`, access_token_expires_at: s.expiresAt,
-        ...(grant === 'authorization_code' ? { permission_id: AGENT, workspace2_id: 'workspace', workspace2_slug: 'acme' } : {}),
+        access_token: `access-${s.tokens}`, refresh_token: `refresh-${s.tokens}`,
+        access_token_expires_at: grant === 'authorization_code' ? s.expiresAt : '2099-01-01T00:00:00Z',
+        ...(grant === 'authorization_code' ? { permission_id: AGENT, workspace2_id: workspace[0], workspace2_slug: workspace[1] } : {}),
         scope: 'read comment-write',
       });
     }
     const fields = url.searchParams.get('fields');
     assert.ok(fields, `${method} ${url.pathname} must select fields`);
+    if (url.pathname === '/api/v4/beta/stories/search') return json({ entities: [], current_page: 1, total_pages: 1 });
     if (url.pathname === '/api/v4/acme/stories/search') {
       const page = url.searchParams.has('cursor') ? Number(url.searchParams.get('cursor')) : 1;
       if (page === 1) assert.equal(url.searchParams.get('query'), 'is:started');
@@ -146,9 +150,15 @@ export function setup(t, vars = {}) {
   env.SLOWPOKE = { idFromName: (name) => name, get: () => (object ??= new mod.Slowpoke({ storage: store }, env)) };
   const h = {
     env, shortcut, requests, logs, storage: store,
-    request: (path) => mod.default.fetch(new Request(`https://slowpoke.example${path}`), env),
-    async connect() {
-      const response = await h.request('/oauth/callback?code=good-code&state=private-state');
+    // Settles the work the response handed to waitUntil, as the runtime would.
+    async request(path) {
+      const pending = [];
+      const response = await mod.default.fetch(new Request(`https://slowpoke.example${path}`), env, { waitUntil: (promise) => pending.push(promise) });
+      await Promise.all(pending);
+      return response;
+    },
+    async connect(code = 'good-code') {
+      const response = await h.request(`/oauth/callback?code=${code}&state=private-state`);
       assert.equal(response.status, 200, await response.text());
     },
     cron: () => mod.default.scheduled({ cron: '0 14 * * *', scheduledTime: Date.now() }, env),

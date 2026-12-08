@@ -13,7 +13,7 @@ const slowpoke = (env: Env) => env.SLOWPOKE.get(env.SLOWPOKE.idFromName('slowpok
 
 export default {
   // No webhook: time passing produces no delivery. The cron trigger drives the agent.
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') return json({ service: 'Slowpoke', status: 'ok' });
     if (request.method !== 'GET' || url.pathname !== '/oauth/callback') return json({ error: 'not found' }, 404);
@@ -22,7 +22,12 @@ export default {
     if (url.searchParams.has('error')) return json({ error: 'OAuth authorization denied' }, 400);
     const code = url.searchParams.get('code');
     if (!code) return json({ error: 'missing authorization code' }, 400);
-    if (!await slowpoke(env).authorize(code)) return json({ error: 'Token exchange failed. Check Worker logs.' }, 502);
+    const workspaceId = await slowpoke(env).authorize(code);
+    if (!workspaceId) return json({ error: 'Token exchange failed. Check Worker logs.' }, 502);
+    // Check the new workspace now, not at the next daily run. A bad setting
+    // skips the check, not the install.
+    const settings = readSettings(env);
+    if (settings) ctx.waitUntil(slowpoke(env).sweep(settings.staleAfterDays, workspaceId));
     return new Response('Slowpoke connected. You can close this tab.', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
   },
 

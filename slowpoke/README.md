@@ -14,7 +14,7 @@ It never changes the Story. Each comment and reply starts by @-mentioning the St
 
 Time passing sends no webhook, so a Cloudflare Cron Trigger drives Slowpoke instead. It has no `/webhook` endpoint.
 
-- Once a day (`0 14 * * *`, 14:00 UTC) it searches each connected workspace for `is:started` Stories and reads every page of the results. Search has no operator for a start date, so Slowpoke filters the results itself.
+- When a workspace installs Slowpoke, it checks that workspace right away. After that, once a day (`0 14 * * *`, 14:00 UTC), it searches each connected workspace for `is:started` Stories and reads every page of the results. Search has no operator for a start date, so Slowpoke filters the results itself.
 - A Story is in progress when it is started, not completed, and not archived. Its start is `started_at_override` when that is set, and `started_at` otherwise. A Story whose start is more than `STALE_AFTER_DAYS` days ago is stale. `STALE_AFTER_DAYS` is set in `wrangler.toml` and defaults to 28.
 - Each stale Story and start goes into a queue in a SQLite Durable Object. The search index can lag, so a Durable Object alarm re-reads each Story before acting. If the Story is finished, archived, deleted, or has a new start, Slowpoke drops it.
 - The comments are the record. Before it posts, Slowpoke reads every comment on the Story and looks for its own earliest top-level comment posted at or after the start. That comment starts its thread. With no thread, Slowpoke posts the first comment. With one, it reads the thread's replies, and it replies when its own latest comment in the thread is at least `FOLLOW_UP_DAYS` days old. Replies from other people do not reset that clock. A failed read never counts as "no comment".
@@ -64,13 +64,13 @@ Requires Node 22.13 or newer and a Cloudflare account. From this directory:
 
 4. Click **Activate** under **Activation** on the agent app page. On the consent screen, allow Read and **Create and update story comments**.
 
-5. Run `npm run tail` and look for `Slowpoke connected` with `scopes: ['read', 'comment-write']`. `GET /` is only a health check. Workspace and queue details are in the logs.
+5. Run `npm run tail` and look for `Slowpoke connected` with `scopes: ['read', 'comment-write']`, then `Slowpoke sweep` for the check at install. `GET /` is only a health check. Workspace and queue details are in the logs.
 
-Two settings in `wrangler.toml` control the timing. `STALE_AFTER_DAYS` (default 28) is how long a Story is in progress before the first comment. `FOLLOW_UP_DAYS` (default 7) is the time between replies. To change either, edit it and deploy again. If either value is not a positive whole number, Slowpoke logs an error and skips the run. Follow-ups that come due wait until a run with good values.
+Two settings in `wrangler.toml` control the timing. `STALE_AFTER_DAYS` (default 28) is how long a Story is in progress before the first comment. `FOLLOW_UP_DAYS` (default 7) is the time between replies. To change either, edit it and deploy again. If either value is not a positive whole number, Slowpoke logs an error and skips the run, including the check at install, though the install itself still succeeds. Follow-ups that come due wait until a run with good values.
 
 ## Try it
 
-After you connect, Slowpoke comments on stale Stories at the next 14:00 UTC run. To run it sooner, change `crons` in `wrangler.toml` and deploy again, or run it locally as shown below.
+Slowpoke checks a workspace as soon as you activate it, so stale Stories get their first comment right away. After that it runs daily at 14:00 UTC. To run it again sooner, activate it again, change `crons` in `wrangler.toml` and deploy again, or run it locally as shown below. Activating again never posts a second first comment.
 
 ## Local development
 
@@ -96,7 +96,7 @@ npm run test:runtime
 npm run deploy:check
 ```
 
-The tests cover the stale rule and its threshold, the start override, one thread per start across runs and restarts, which existing comments count, weekly replies and the comment that sets their clock, a deleted first comment, which owners are mentioned and the five-owner cap, search pagination and a failed page, Stories that change or finish between checks, the retry cap, the five-Story batch, bad settings, token refresh, and the OAuth callback. `test:runtime` runs the real cron handler in local `workerd`, including a threaded reply. The deploy check bundles the Worker without publishing it.
+The tests cover the stale rule and its threshold, the start override, one thread per start across runs and restarts, which existing comments count, weekly replies and the comment that sets their clock, a deleted first comment, which owners are mentioned and the five-owner cap, search pagination and a failed page, Stories that change or finish between checks, the retry cap, the five-Story batch, bad settings, token refresh, the OAuth callback, and the check at install. `test:runtime` runs the real install check and cron handler in local `workerd`, including a threaded reply. The deploy check bundles the Worker without publishing it.
 
 ## Logging
 

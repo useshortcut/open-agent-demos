@@ -191,8 +191,9 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
       const coordinator = namespace.get(namespace.idFromName('slowpoke'));
       const nudges = async () => (await coordinator.fetch('https://smoke.internal/nudges')).json();
       const run = async () => assert.equal((await worker.scheduled({ cron: config.triggers.crons[0] })).outcome, 'ok');
-      await run();
-      // Each checked row waits for its next follow-up, about a week out.
+      const searches = async () => (await results()).requests.filter((item) =>
+        item.path === '/api/v4/acme/stories/search' && item.query.includes('cursor=')).length;
+      // The install already checked the workspace. Each checked row waits for its next follow-up, about a week out.
       const nextWeek = (rows) => rows.length === 2 && rows.every((row) => row.status === 'pending' && row.attempts === 0 &&
         row.next_attempt_at > Date.now() + 6 * 86_400_000);
       await eventually(nudges, nextWeek, 'Slowpoke alarm completion');
@@ -202,15 +203,18 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
         [['/api/v4/acme/stories/130/comments', undefined], ['/api/v4/acme/stories/132/comments', 900]]);
       assert.match(state.posts[0].text, /^This Story has been in progress for \d+ days, since Jan 1, 2020\./);
       assert.match(state.posts[1].text, /^Still in progress: \d+ days since Jan 1, 2020\.$/);
-      assert.equal(state.requests.filter((item) => item.path === '/api/v4/acme/stories/search' && item.query.includes('cursor=')).length, 1);
-      // Evict the object: its queue must survive, and the second run posts nothing.
+      assert.equal(await searches(), 1);
+      // The daily run, then again after evicting the object: the queue survives and nothing more is posted.
+      await run();
+      assert.equal(await searches(), 2);
       await mf.unsafeEvictDurableObject(config.name, 'Slowpoke', { name: 'slowpoke' });
       await run();
+      assert.equal(await searches(), 3);
       assert.deepEqual(await nudges(), scheduled);
       state = await results();
       assert.equal(state.posts.length, 2);
       assert.equal(state.requests.filter((item) => item.path.startsWith('/api/v4/acme/stories/13')).length, 9,
-        'Only the first run reads each stale Story and both comment pages, lists 132\'s replies, and posts');
+        'Only the check at install reads each stale Story and both comment pages, lists 132\'s replies, and posts');
     } else if (demo === 'quote-agent') {
       const assigned = { trigger: { type: 'assigned', entity_type: 'story', entity_id: '123' } };
       await Promise.all([deliver('assigned', assigned), deliver('assigned', assigned)]);

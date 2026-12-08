@@ -92,29 +92,30 @@ export class Slowpoke extends DurableObject<Env> {
       .map(({ id, credentials }) => ({ id, credentials: JSON.parse(credentials) as Credentials }));
   }
 
-  /** Completes the OAuth install. Returns false when the exchange failed. */
-  async authorize(code: string): Promise<boolean> {
+  /** Completes the OAuth install. Returns the workspace id, or null when the exchange failed. */
+  async authorize(code: string): Promise<string | null> {
     return this.exclusive(async () => {
       try {
         const { workspaceId, credentials, capabilities } = await this.client.exchangeAuthorizationCode(code);
         console.log('Slowpoke connected', { workspaceId, slug: credentials.slug, scopes: credentials.scopes, capabilities: capabilities ?? 'unknown' });
-        return true;
+        return workspaceId;
       } catch (error) {
         console.error('Slowpoke OAuth failed', { name: error instanceof Error ? error.name : typeof error,
           status: error instanceof ShortcutApiError ? error.status : undefined });
-        return false;
+        return null;
       }
     });
   }
 
   /**
-   * Finds every Story in progress for more than `days` days and queues one
-   * row per Story and start. The search index can lag, so it only nominates:
-   * the alarm re-reads each Story before it posts.
+   * Finds every Story in progress for more than `days` days, in one workspace
+   * or in all of them, and queues one row per Story and start. The search
+   * index can lag, so it only nominates: the alarm re-reads each Story before
+   * it posts.
    */
-  async sweep(days: number): Promise<void> {
+  async sweep(days: number, workspaceId?: string): Promise<void> {
     return this.exclusive(async () => {
-      for (const { id, credentials } of this.workspaces()) {
+      for (const { id, credentials } of this.workspaces().filter((workspace) => workspaceId === undefined || workspace.id === workspaceId)) {
         let stories;
         try {
           stories = await this.client.searchStartedStories(id, credentials);

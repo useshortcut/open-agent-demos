@@ -262,13 +262,39 @@ it('reads the threshold from STALE_AFTER_DAYS and the interval from FOLLOW_UP_DA
   assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 3 * DAY);
 });
 
+it('checks a workspace when it is installed, without waiting for the daily run', async (t) => {
+  const h = setup(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  await h.connect();
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 1);
+});
+
+it("checks only the newly installed workspace, and leaves other workspaces' queues alone", async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  await h.cron(); // queues Story 1 in the first workspace
+  const searches = h.count('GET', /\/acme\/stories\/search$/);
+  await h.connect('beta-code');
+  assert.equal(h.count('GET', /\/acme\/stories\/search$/), searches);
+  assert.equal(h.count('GET', /\/beta\/stories\/search$/), 1);
+  await h.drain();
+  assert.deepEqual(h.shortcut.posts.map((post) => post.storyId), [1]);
+});
+
+it('still installs when a setting is bad, and skips the check', async (t) => {
+  const h = setup(t, { FOLLOW_UP_DAYS: 'weekly' });
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  await h.connect();
+  assert.equal(h.count('GET', /\/stories\/search$/), 0);
+  assert.match(JSON.stringify(h.logs), /FOLLOW_UP_DAYS must be a positive whole number/);
+});
+
 it('persists a refreshed token, so the next run after a restart uses it', async (t) => {
   const h = setup(t);
   h.shortcut.expiresAt = new Date(Date.now() + 60_000).toISOString(); // inside the five-minute refresh window
-  await h.connect();
-  h.shortcut.expiresAt = '2099-01-01T00:00:00Z';
   h.shortcut.add(1, { started_at: daysAgo(40) });
-  await h.cron();
+  await h.connect(); // the check at install refreshes
   assert.equal(h.shortcut.tokens, 2, 'code exchange, then one refresh');
   h.restart();
   await h.drain();
