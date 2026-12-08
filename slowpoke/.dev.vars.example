@@ -1,0 +1,5 @@
+CLIENT_ID=your-slowpoke-client-id
+CLIENT_SECRET=your-slowpoke-client-secret
+REDIRECT_URI=https://your-tunnel.example/oauth/callback
+# Optional for staging; omit for production Shortcut.
+# SHORTCUT_API_BASE=https://api.app.shortcut-staging.com

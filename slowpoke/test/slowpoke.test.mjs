@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import { AGENT, DAY, daysAgo, setup } from './harness.mjs';
+
+async function connected(t, vars) {
+  const h = setup(t, vars);
+  await h.connect();
+  return h;
+}
+
+it('comments on Stories in progress for at least 28 days, counting from the start override when there is one', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: '2026-10-28T09:00:00Z' });
+  h.shortcut.add(2, { started_at: daysAgo(10) });
+  h.shortcut.add(3, { started_at: daysAgo(28) }); // exactly the threshold
+  h.shortcut.add(4, { started_at: daysAgo(27.99) });
+  h.shortcut.add(5, { started_at: daysAgo(60), started_at_override: daysAgo(5) });
+  h.shortcut.add(6, { started_at: daysAgo(5), started_at_override: daysAgo(30) });
+  h.shortcut.add(7, { started_at: daysAgo(60), completed: true });
+  h.shortcut.add(8, { started_at: daysAgo(60), archived: true });
+  h.shortcut.add(9, { started_at: null });
+  await h.cron();
+  await h.drain();
+  assert.deepEqual(h.shortcut.posts.map((post) => post.storyId).sort(), [1, 3, 6]);
+  assert.equal(h.shortcut.postedOn(1)[0].text, "This Story has been in progress for 41 days, since Oct 28, 2026. If it's still moving, a quick update here helps; if it's stuck, consider splitting it or noting what's blocking it.");
+  assert.match(h.shortcut.postedOn(6)[0].text, /in progress for 30 days/);
+  assert.equal(h.storage.alarmAt, null);
+});
+
+it('posts one comment per start, across sweeps, alarms, and restarts', async (t) => {
+  const h = await connected(t);
+  const story = h.shortcut.add(1, { started_at: daysAgo(40) });
+  await h.cron();
+  await h.drain();
+  t.mock.timers.tick(DAY);
+  h.restart();
+  await h.cron();
+  assert.equal(h.storage.alarmAt, null, 'A Story already nudged for this start is not checked again');
+  assert.equal(h.shortcut.posts.length, 1);
+
+  // Restarted after the comment: a new start is a new stint, and gets its own comment once it is stale.
+  t.mock.timers.tick(30 * DAY);
+  Object.assign(story, { started_at: new Date(Date.now() - 29 * DAY).toISOString() });
+  await h.cron();
+  await h.drain();
+  await h.cron();
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 2);
+});
+
+it('reads its own comments to decide: an earlier stint does not count, nor does another member or a deleted comment', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  h.shortcut.comment(1, AGENT, daysAgo(41)); // before this start
+  h.shortcut.comment(1, 'someone-else', daysAgo(1));
+  h.shortcut.comment(1, AGENT, daysAgo(1), true); // deleted
+  h.shortcut.add(2, { started_at: daysAgo(40) });
+  h.shortcut.comment(2, AGENT, daysAgo(2)); // after this start: posted before local state was lost
+  await h.cron();
+  await h.drain();
+  assert.deepEqual(h.shortcut.posts.map((post) => post.storyId), [1]);
+});
+
+it('follows every page of the search, and a failed page leaves the queue as it was', async (t) => {
+  const h = await connected(t);
+  h.shortcut.pageSize = 1;
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  h.shortcut.add(2, { started_at: daysAgo(40) });
+  h.shortcut.add(3, { started_at: daysAgo(40) });
+  await h.cron();
+  assert.equal(h.requests.filter((r) => r.path.endsWith('/stories/search') && r.query.includes('cursor=')).length, 2);
+
+  // A partial list must not look like "Stories 2 and 3 are no longer stale".
+  h.shortcut.failSearchPage = 2;
+  await h.cron();
+  assert.match(JSON.stringify(h.logs), /Slowpoke search failed/);
+  await h.drain();
+  assert.deepEqual(h.shortcut.posts.map((post) => post.storyId), [1, 2, 3]);
+  assert.doesNotMatch(JSON.stringify(h.logs), /cursor|private|access-|refresh-/);
+});
+
+it('does not comment on a Story finished, restarted, or deleted between the sweep and the alarm', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  h.shortcut.add(2, { started_at: daysAgo(40) });
+  h.shortcut.add(3, { started_at: daysAgo(40) });
+  await h.cron();
+  h.shortcut.stories.get(1).completed = true;
+  h.shortcut.stories.get(2).started_at = daysAgo(1);
+  h.shortcut.stories.delete(3);
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 0);
+  assert.equal(h.count('GET', /\/comments$/), 0, 'A moot nudge never scans comments');
+  assert.equal(h.count('GET', /\/stories\/3$/), 1, 'A deleted Story is not retried');
+});
+
+it('retries a failing nudge up to six attempts in all, across restarts, then gives up for good', async (t) => {
+  const h = await connected(t);
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  h.shortcut.fail.post = 500;
+  await h.cron();
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    await h.alarm();
+    h.restart();
+  }
+  assert.equal(h.storage.alarmAt, null);
+  assert.equal(h.count('POST', /\/comments$/), 6);
+  assert.match(JSON.stringify(h.logs), /Slowpoke gave up after 6 attempts/);
+  h.shortcut.fail.post = null;
+  await h.cron();
+  assert.equal(h.storage.alarmAt, null, 'An exhausted nudge is not queued again for the same start');
+  assert.doesNotMatch(JSON.stringify(h.logs), /private/);
+});
+
+it('handles at most ten Stories per alarm and schedules the rest', async (t) => {
+  const h = await connected(t);
+  for (let id = 1; id <= 12; id++) h.shortcut.add(id, { started_at: daysAgo(40) });
+  await h.cron();
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 10);
+  assert.notEqual(h.storage.alarmAt, null);
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 12);
+  assert.equal(h.storage.alarmAt, null);
+});
+
+for (const value of ['four weeks', '0', '-3', '2.5', '', undefined]) {
+  it(`skips the run and says why when STALE_AFTER_DAYS is ${JSON.stringify(value)}`, async (t) => {
+    const h = await connected(t, { STALE_AFTER_DAYS: value });
+    h.shortcut.add(1, { started_at: daysAgo(400) });
+    const before = h.requests.length;
+    await h.cron();
+    assert.equal(h.requests.length, before);
+    assert.match(JSON.stringify(h.logs), /STALE_AFTER_DAYS must be a positive whole number/);
+  });
+}
+
+it('reads the threshold from STALE_AFTER_DAYS', async (t) => {
+  const h = await connected(t, { STALE_AFTER_DAYS: '7' });
+  h.shortcut.add(1, { started_at: daysAgo(8) });
+  h.shortcut.add(2, { started_at: daysAgo(6) });
+  await h.cron();
+  await h.drain();
+  assert.deepEqual(h.shortcut.posts.map((post) => post.storyId), [1]);
+});
+
+it('persists a refreshed token, so the next run after a restart uses it', async (t) => {
+  const h = setup(t);
+  h.shortcut.expiresAt = new Date(Date.now() + 60_000).toISOString(); // inside the five-minute refresh window
+  await h.connect();
+  h.shortcut.expiresAt = '2099-01-01T00:00:00Z';
+  h.shortcut.add(1, { started_at: daysAgo(40) });
+  await h.cron();
+  assert.equal(h.shortcut.tokens, 2, 'code exchange, then one refresh');
+  h.restart();
+  await h.drain();
+  assert.equal(h.shortcut.tokens, 2, 'The restarted object reads the refreshed token instead of refreshing again');
+  assert.ok(h.requests.filter((r) => r.path.startsWith('/api/')).every((r) => r.auth === 'Bearer access-2'));
+  assert.equal(h.shortcut.posts.length, 1);
+});
+
+it('serves health and the OAuth callback, needs its secrets, and has no webhook', async (t) => {
+  const h = setup(t, { CLIENT_SECRET: ' ' });
+  assert.equal((await h.request('/')).status, 200);
+  assert.equal((await h.request('/oauth/callback?code=good-code')).status, 503);
+  h.env.CLIENT_SECRET = 'private-client';
+  assert.equal((await h.request('/webhook')).status, 404);
+  assert.equal((await h.request('/oauth/callback?error=access_denied')).status, 400);
+  assert.equal((await h.request('/oauth/callback?code=bad-code')).status, 502);
+  await h.connect();
+  assert.match(JSON.stringify(h.logs), /Slowpoke connected.*"read","comment-write"/);
+  assert.doesNotMatch(JSON.stringify(h.logs), /private|good-code|bad-code|access-|refresh-/);
+});
