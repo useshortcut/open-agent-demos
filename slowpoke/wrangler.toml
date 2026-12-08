@@ -8,7 +8,7 @@ workers_dev = true
 crons = ["0 15 * * *"]
 
 [vars]
-# A Story in progress for at least this many days gets a comment.
+# A Story in progress for more than this many days gets a comment.
 STALE_AFTER_DAYS = "28"
 
 # Created automatically on the first deploy; no namespace IDs to paste.

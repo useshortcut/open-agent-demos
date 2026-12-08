@@ -88,7 +88,7 @@ export class Slowpoke extends DurableObject<Env> {
   }
 
   /**
-   * Finds every Story in progress for at least `days` days and queues one
+   * Finds every Story in progress for more than `days` days and queues one
    * nudge per Story and start. The search index can lag, so it only nominates:
    * the alarm re-reads each Story before it posts.
    */

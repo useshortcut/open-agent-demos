@@ -11,7 +11,7 @@ It never changes the Story. The comment notifies the Story's followers, which in
 Time passing sends no webhook, so a Cloudflare Cron Trigger drives Slowpoke instead. It has no `/webhook` endpoint.
 
 - Once a day (`0 15 * * *`, 15:00 UTC) it searches each connected workspace for `is:started` Stories and reads every page of the results. Search has no operator for a start date, so Slowpoke filters the results itself.
-- A Story is in progress when it is started, not completed, and not archived. Its start is `started_at_override` when that is set, and `started_at` otherwise. A Story whose start is at least `STALE_AFTER_DAYS` days ago is stale. `STALE_AFTER_DAYS` is set in `wrangler.toml` and defaults to 28.
+- A Story is in progress when it is started, not completed, and not archived. Its start is `started_at_override` when that is set, and `started_at` otherwise. A Story whose start is more than `STALE_AFTER_DAYS` days ago is stale. `STALE_AFTER_DAYS` is set in `wrangler.toml` and defaults to 28.
 - Each stale Story and start goes into a queue in a SQLite Durable Object. The search index can lag, so a Durable Object alarm re-reads each Story before acting. If the Story is finished, archived, deleted, or has a new start, Slowpoke drops it.
 - Slowpoke comments once per start. Before it posts, it reads every comment on the Story and looks for one it wrote at or after the start. The comments are the record. If the Story already has one, Slowpoke posts nothing. A failed comment scan never counts as "no comment".
 - If restarting a Story resets its start, the new start gets its own comment once it is stale. If not, the Story gets one comment in all.

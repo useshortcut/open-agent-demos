@@ -22,7 +22,7 @@ export function storyStart(story: Story): string | null {
 export function isStale(story: Story, now: number, days: number): boolean {
   const start = storyStart(story);
   // An unparseable start is NaN, and NaN is never old enough.
-  return inProgress(story) && start !== null && now - Date.parse(start) >= days * DAY_MS;
+  return inProgress(story) && start !== null && now - Date.parse(start) > days * DAY_MS;
 }
 
 export function commentText(start: string, now: number): string {

@@ -8,11 +8,11 @@ async function connected(t, vars) {
   return h;
 }
 
-it('comments on Stories in progress for at least 28 days, counting from the start override when there is one', async (t) => {
+it('comments on Stories in progress for more than 28 days, counting from the start override when there is one', async (t) => {
   const h = await connected(t);
   h.shortcut.add(1, { started_at: '2026-10-28T09:00:00Z' });
   h.shortcut.add(2, { started_at: daysAgo(10) });
-  h.shortcut.add(3, { started_at: daysAgo(28) }); // exactly the threshold
+  h.shortcut.add(3, { started_at: daysAgo(28.01) }); // just over the threshold
   h.shortcut.add(4, { started_at: daysAgo(27.99) });
   h.shortcut.add(5, { started_at: daysAgo(60), started_at_override: daysAgo(5) });
   h.shortcut.add(6, { started_at: daysAgo(5), started_at_override: daysAgo(30) });
