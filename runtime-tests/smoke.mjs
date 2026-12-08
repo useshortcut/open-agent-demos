@@ -14,7 +14,7 @@ const demo = basename(process.cwd());
 // A bridge runs the agent-session scenario, described by its test/smoke.mjs
 // and answered upstream by its test/smoke-vendor.js.
 const bridge = existsSync(resolve('test/smoke.mjs')) ? await import(pathToFileURL(resolve('test/smoke.mjs')).href) : null;
-assert.ok(bridge || ['estimate-guardian', 'quote-agent', 'team-cop'].includes(demo), 'Run npm run test:runtime inside a demo');
+assert.ok(bridge || ['estimate-guardian', 'quote-agent', 'slowpoke', 'team-cop'].includes(demo), 'Run npm run test:runtime inside a demo');
 const require = createRequire(resolve('package.json'));
 const { build } = require('esbuild');
 const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
@@ -41,7 +41,15 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
   // Miniflare's SQL-inspection RPC requires the cloudflare DurableObject base
   // class, while Team Cop uses a plain class. Add only a fixed read-only test
   // endpoint; constructor, storage, fetch processing, and alarms remain real.
-  const inspection = demo === 'team-cop' ? `
+  // Slowpoke has no fetch handler; its test subclass gets the same kind of
+  // endpoint. RPC would hold a reference that blocks eviction.
+  const inspection = demo === 'slowpoke' ? `
+    import { Slowpoke as OriginalSlowpoke } from ${entry};
+    export class Slowpoke extends OriginalSlowpoke {
+      fetch() {
+        return Response.json(this.ctx.storage.sql.exec("SELECT story_id, status FROM nudges").toArray());
+      }
+    }` : demo === 'team-cop' ? `
     import { TeamCop as OriginalTeamCop } from ${entry};
     export class TeamCop extends OriginalTeamCop {
       fetch(request) {
@@ -66,7 +74,7 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
         const response = await app.fetch(request, env, context);
         await Promise.all(pending);
         return response;
-      }};`, resolveDir: process.cwd(), loader: 'js' },
+      }${demo === 'slowpoke' ? ', scheduled: app.scheduled' : ''}};`, resolveDir: process.cwd(), loader: 'js' },
     bundle: true, format: 'esm', platform: 'neutral', mainFields: ['module', 'main'],
     external: ['node:*', 'cloudflare:workers'], write: false,
   });
@@ -88,7 +96,7 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
         bindings: { CLIENT_ID: 'synthetic-client', CLIENT_SECRET: 'synthetic-secret',
           REDIRECT_URI: 'https://agent.test/oauth/callback', WEBHOOK_SECRET: 'synthetic-signing',
           SHORTCUT_API_BASE: 'https://shortcut.mock',
-          ...bridge?.bindings },
+          ...config.vars, ...bridge?.bindings },
         outboundService: 'shortcut-mock' },
       { name: 'shortcut-mock', modules: true, script: `${vendorSource}\n${await readFile(new URL('upstream.mjs', import.meta.url), 'utf8')}`,
         compatibilityDate: config.compatibility_date,
@@ -112,8 +120,13 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
       } });
     };
     assert.equal((await request('/')).status, 200);
-    assert.equal((await send({ type: 'validation' }, false)).status, 401);
-    assert.equal((await send({ type: 'validation' })).status, 200);
+    if (demo === 'slowpoke') {
+      // A cron drives Slowpoke; it has no webhook to validate.
+      assert.equal((await send({ type: 'validation' })).status, 404);
+    } else {
+      assert.equal((await send({ type: 'validation' }, false)).status, 401);
+      assert.equal((await send({ type: 'validation' })).status, 200);
+    }
     assert.equal((await results()).requests.length, 0, 'Validation must not call Shortcut');
 
     const connected = await request('/oauth/callback?code=synthetic-code&state=synthetic-state');
@@ -170,6 +183,28 @@ test(`${demo}: actual Cloudflare runtime, mocked upstreams`, { timeout: 45_000 }
       assert.equal(second.posts.length, 1, 'Existing warning suppresses another comment');
       assert.equal(second.patches.length, 1, 'Existing warning suppresses another revert');
       assert.equal(second.requests.filter((item) => item.query.includes('cursor=')).length, 2);
+    } else if (demo === 'slowpoke') {
+      // The mock's search finds Story 130, started in 2020, and Story 131, started now.
+      const worker = await mf.getWorker(config.name);
+      const namespace = await mf.getDurableObjectNamespace('SLOWPOKE', config.name);
+      const coordinator = namespace.get(namespace.idFromName('slowpoke'));
+      const nudges = async () => (await coordinator.fetch('https://smoke.internal/nudges')).json();
+      const run = async () => assert.equal((await worker.scheduled({ cron: config.triggers.crons[0] })).outcome, 'ok');
+      await run();
+      await eventually(nudges, (rows) => rows.length === 1 && rows[0].status === 'done', 'Slowpoke alarm completion');
+      let state = await results();
+      assert.equal(state.posts.length, 1);
+      assert.equal(state.posts[0].path, '/api/v4/acme/stories/130/comments');
+      assert.match(state.posts[0].text, /^This Story has been in progress for \d+ days, since Jan 1, 2020\./);
+      assert.equal(state.requests.filter((item) => item.path === '/api/v4/acme/stories/search' && item.query.includes('cursor=')).length, 1);
+      // Evict the object: its queue must survive, and the second run posts nothing.
+      await mf.unsafeEvictDurableObject(config.name, 'Slowpoke', { name: 'slowpoke' });
+      await run();
+      assert.deepEqual(await nudges(), [{ story_id: 130, status: 'done' }]);
+      state = await results();
+      assert.equal(state.posts.length, 1);
+      assert.equal(state.requests.filter((item) => item.path.startsWith('/api/v4/acme/stories/13')).length, 4,
+        'Only the first run reads Story 130, scans its two comment pages, and posts');
     } else if (demo === 'quote-agent') {
       const assigned = { trigger: { type: 'assigned', entity_type: 'story', entity_id: '123' } };
       await Promise.all([deliver('assigned', assigned), deliver('assigned', assigned)]);

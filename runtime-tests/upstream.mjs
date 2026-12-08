@@ -93,22 +93,24 @@ export default {
     if (request.headers.get('Authorization') !== 'Bearer synthetic-token') return reject(request, 'Missing bearer token');
     if (url.pathname.startsWith('/api/v4/acme/agent-sessions/')) return agentSessions(request, url);
     if (!url.searchParams.has('fields')) return reject(request, 'Missing field selection');
-    if ([...url.searchParams.keys()].some((key) => !['fields', 'cursor', 'limit'].includes(key))) {
+    const search = url.pathname === '/api/v4/acme/stories/search';
+    if ([...url.searchParams.keys()].some((key) => !['fields', 'cursor', 'limit', ...(search ? ['query'] : [])].includes(key))) {
       return reject(request, 'Unknown query parameter');
     }
     if (url.searchParams.has('page') || (url.searchParams.has('cursor') && url.searchParams.has('limit'))) {
       return reject(request, 'Invalid cursor pagination');
     }
     const comments = /^\/api\/v4\/acme\/(stories|epics)\/\d+\/comments$/.test(url.pathname);
-    const allowedFields = request.method !== 'GET' ? ['id'] : comments ? ['id', 'text', 'author', 'deleted', 'external_id'] :
-      url.pathname.endsWith('/workflow-states') ? ['id', 'type'] : ['team', 'estimate', 'workflow_state'];
+    const allowedFields = request.method !== 'GET' ? ['id'] : comments ? ['id', 'text', 'author', 'deleted', 'external_id', 'created_at'] :
+      url.pathname.endsWith('/workflow-states') ? ['id', 'type'] :
+      ['team', 'estimate', 'workflow_state', 'id', 'started', 'completed', 'archived', 'started_at', 'started_at_override'];
     if (url.searchParams.get('fields').split(',').some((field) => !allowedFields.includes(field))) {
       return reject(request, 'Unknown field selection');
     }
     if (comments && request.method === 'POST') {
       if (url.searchParams.get('fields') !== 'id') return reject(request, 'Write fields must be id');
       const body = await request.json();
-      posts.push({ path: url.pathname, ...body });
+      posts.push({ path: url.pathname, ...body, created_at: new Date().toISOString() });
       return Response.json({ entity: { id: posts.length } });
     }
     if (request.method === 'PATCH' && url.pathname === '/api/v4/acme/stories/123') {
@@ -127,10 +129,23 @@ export default {
       if (url.searchParams.get('cursor') !== 'opaque+cursor=') return reject(request, 'Cursor was not preserved');
       return Response.json({
         entities: posts.filter((post) => post.path === url.pathname).map((post, index) => ({
-          id: index + 1, text: post.text, external_id: post.external_id, author: { id: 'agent-member' }, deleted: false,
+          id: index + 1, text: post.text, external_id: post.external_id, author: { id: 'agent-member' }, deleted: false, created_at: post.created_at,
         })), current_page: 2, total_pages: 2,
       });
     }
+    // Slowpoke: Story 130 has been in progress since 2020; Story 131 started just now.
+    const started = (id) => ({ id, started: true, completed: false, archived: false,
+      started_at: id === 130 ? '2020-01-01T12:00:00Z' : new Date().toISOString(), started_at_override: null });
+    if (search) {
+      if (!url.searchParams.has('cursor')) {
+        if (url.searchParams.get('query') !== 'is:started') return reject(request, 'Unexpected search');
+        return Response.json({ entities: [started(130)], current_page: 1, total_pages: 2,
+          next_page_url: `${url.origin}${url.pathname}?cursor=opaque%2Bcursor%3D&fields=${url.searchParams.get('fields')}` });
+      }
+      if (url.searchParams.get('cursor') !== 'opaque+cursor=') return reject(request, 'Cursor was not preserved');
+      return Response.json({ entities: [started(131)], current_page: 2, total_pages: 2 });
+    }
+    if (url.pathname === '/api/v4/acme/stories/130') return Response.json({ entity: started(130) });
     if (url.pathname === '/api/v4/acme/stories/124') {
       return Response.json({ entity: { id: 124, team: null, estimate: 0, workflow_state: { id: 2 } } });
     }
