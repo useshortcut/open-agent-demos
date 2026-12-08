@@ -156,7 +156,7 @@ it('does not comment on a Story finished, restarted, or deleted between the swee
   assert.equal(h.count('GET', /\/stories\/3$/), 1, 'A deleted Story is not retried');
 });
 
-it('retries a failing nudge up to six attempts in all, across restarts, then gives up for good', async (t) => {
+it('retries a failing nudge up to six attempts in all, across restarts, then waits for the next sweep', async (t) => {
   const h = await connected(t);
   h.shortcut.add(1, { started_at: daysAgo(40) });
   h.shortcut.fail.post = 500;
@@ -170,7 +170,9 @@ it('retries a failing nudge up to six attempts in all, across restarts, then giv
   assert.match(JSON.stringify(h.logs), /Slowpoke gave up after 6 attempts/);
   h.shortcut.fail.post = null;
   await h.cron();
-  assert.equal(h.storage.alarmAt, null, 'An exhausted nudge is not queued again for the same start');
+  assert.notEqual(h.storage.alarmAt, null, 'The next sweep gives a still-stale Story a fresh set of attempts');
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 1, 'It posts once the API recovers');
   assert.doesNotMatch(JSON.stringify(h.logs), /private/);
 });
 

@@ -23,7 +23,7 @@ Time passing sends no webhook, so a Cloudflare Cron Trigger drives Slowpoke inst
 - If restarting a Story resets its start, the new start gets its own thread once it is stale. If not, the Story keeps one thread.
 - Before it posts, Slowpoke reads the member record of each owner on the re-read Story, up to five. Agents built on webhooks take an @-handle from the delivery's actor, but Slowpoke has no delivery, and a Story's `owners` list can't tell a person from an agent. Each alarm reads a member once, however many Stories share it, and keeps nothing.
 - One alarm handles at most five Stories and schedules the rest. The Workers free plan allows 50 subrequests per invocation. Each Story takes up to four (read it, list its comments, list the thread's replies, post), five member reads, and a possible token refresh.
-- A failed check is retried up to five times with backoff. After that the Story stays in SQLite with no further alarms, so it gets no more follow-ups for that start. A later sweep does not reset that cap.
+- A failed check is retried up to five times with backoff. After that the Story waits for the next daily sweep, which gives it a fresh set of attempts if it is still in progress. An outage costs at most a day of follow-ups.
 - If one workspace's search fails, Slowpoke logs the failure and leaves that workspace's queue unchanged. The other workspaces still run.
 - Slowpoke is TypeScript on one SQLite Durable Object, with no Hono and no KV. It uses `@shortcut/client` for API calls, pagination, and token refresh through its `refresh.run` callback.
 

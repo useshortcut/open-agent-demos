@@ -60,7 +60,7 @@ export class Slowpoke extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec('CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, credentials TEXT NOT NULL)');
-    // status: 'pending' (due at next_attempt_at), 'exhausted' (gave up; kept, never retried).
+    // status: 'pending' (due at next_attempt_at), 'exhausted' (retries ran out; the next sweep restarts it if the Story is still stale).
     this.sql.exec(`CREATE TABLE IF NOT EXISTS nudges (
       workspace_id TEXT NOT NULL, story_id INTEGER NOT NULL, started_at TEXT NOT NULL,
       status TEXT NOT NULL, attempts INTEGER NOT NULL, next_attempt_at INTEGER,
@@ -133,6 +133,10 @@ export class Slowpoke extends DurableObject<Env> {
         }
         for (const [storyId, start] of stale.values()) {
           this.sql.exec("INSERT OR IGNORE INTO nudges VALUES (?, ?, ?, 'pending', 0, ?)", id, storyId, start, now);
+          // A Story still stale after its retries ran out gets a fresh set each
+          // day, so an outage costs a day of follow-ups, not all of them.
+          this.sql.exec("UPDATE nudges SET status = 'pending', attempts = 0, next_attempt_at = ? WHERE workspace_id = ? AND story_id = ? AND started_at = ? AND status = 'exhausted'",
+            now, id, storyId, start);
         }
         // Keep only what is stale today. A row for a Story still stale keeps its
         // next_attempt_at, so a sweep never brings a follow-up forward.
