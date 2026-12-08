@@ -45,6 +45,7 @@ function mockShortcut(requests) {
     fail: {}, // 'getStory' | 'post' | 'comments' | 'move' -> HTTP status, every time
     expiresAt: '2099-01-01T00:00:00Z', // of the token a code exchange returns; a refreshed one lasts
     tokens: 0,
+    scope: 'read story-write comment-write', // what a code exchange or refresh grants
     posts: [],
     moves: [],
     // Posts and moves, in the order Shortcut received them.
@@ -84,7 +85,7 @@ function mockShortcut(requests) {
         access_token: `access-${s.tokens}`, refresh_token: `refresh-${s.tokens}`,
         access_token_expires_at: grant === 'authorization_code' ? s.expiresAt : '2099-01-01T00:00:00Z',
         ...(grant === 'authorization_code' ? { permission_id: AGENT, workspace2_id: workspace[0], workspace2_slug: workspace[1] } : {}),
-        scope: 'read story-write comment-write',
+        scope: s.scope,
       });
     }
     const fields = url.searchParams.get('fields');

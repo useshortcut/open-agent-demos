@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { ShortcutApiError, ShortcutClient, type Credentials, type Member, type StoryDetail, type Thread } from './shortcut';
+import { ShortcutApiError, ShortcutClient, canMoveStories, type Credentials, type Member, type StoryDetail, type Thread } from './shortcut';
 import {
-  cancelDueAt, cancelState, cancelText, inProgress, isStale, marker, mentionPrefix, noCancelStateText, parseDays, parseNames,
+  DAY_MS, cancelDueAt, cancelState, cancelText, inProgress, isStale, marker, mentionPrefix, noCancelStateText, parseDays, parseNames,
   storyStart, warningText,
 } from './stale';
 
@@ -272,6 +272,12 @@ export class Slowpoke extends DurableObject<Env> {
         await post(noCancelStateText(start, Date.now(), settings.cancelStateNames), 'no-cancel-state', thread.warningId);
         return 'stopped';
       }
+      // Without the scope the move can only fail, and the notice would say
+      // the Story moved when it has not. Post nothing; look again tomorrow.
+      if (!canMoveStories(credentials)) {
+        console.error('Slowpoke cannot move Stories: click Activate again to grant Create Stories', { workspaceId, storyId: story.id });
+        return { dueAt: Date.now() + DAY_MS };
+      }
       // The notice goes first, as in Estimate Guardian: a retry that finds it
       // with the Story still in progress only moves the Story.
       if (notify) await post(cancelText(start, Date.now(), state.name), 'cancel', thread.warningId);
@@ -280,10 +286,16 @@ export class Slowpoke extends DurableObject<Env> {
     };
 
     const thread = await this.client.readThread(workspaceId, credentials, story.id, start);
+    if (thread === 'left-alone') return 'stopped';
     if (!thread) {
       const state = await findCancelState();
+      // Nothing to warn about: say once that this workflow can't be cancelled.
+      if (!state) {
+        await post(noCancelStateText(start, Date.now(), settings.cancelStateNames), 'no-cancel-state');
+        return 'stopped';
+      }
       const now = Date.now();
-      await post(warningText(start, now, state?.name ?? null, cancelDueAt(start, now, null, settings), settings.graceDays), 'warn');
+      await post(warningText(start, now, state.name, cancelDueAt(start, now, null, settings), settings.graceDays), 'warn');
       console.log('Slowpoke warned on a Story', { workspaceId, storyId: story.id, startedAt: start });
       // Shortcut stamps the warning while handling the post, so the time
       // after the response is never earlier than its created_at: no early wake-up.

@@ -82,6 +82,14 @@ type StoryComment = {
 const live = (comment: StoryComment) => comment.id != null && !comment.deleted;
 
 /** Slowpoke's thread for one start: its warning, a top-level comment, and what is in the replies under it. */
+/**
+ * Whether the grant lets Slowpoke change a Story's workflow state. A grant
+ * that did not report its scopes is unknown, never missing: try the move.
+ */
+export function canMoveStories(credentials: Credentials): boolean {
+  return credentials.scopes === undefined || credentials.scopes.some((scope) => scope === 'story-write' || scope === 'write');
+}
+
 export type Thread = {
   warningId: number;
   warnedAt: number;
@@ -223,12 +231,14 @@ export class ShortcutClient {
    * author id. The comments are the durable record: every page of both lists
    * is read, and a failed page rejects rather than answer from part.
    */
-  async readThread(workspaceId: string, credentials: Credentials, storyId: number, start: string): Promise<Thread | null> {
+  // 'left-alone': no warning, but a top-level note that the workflow has no cancel state.
+  async readThread(workspaceId: string, credentials: Credentials, storyId: number, start: string): Promise<Thread | 'left-alone' | null> {
     if (!credentials.memberId) throw new Error('Missing Slowpoke member ID; cannot check prior comments');
     const own = (comment: StoryComment, kind: Parameters<typeof marker>[0]) =>
       live(comment) && comment.author?.id === credentials.memberId && comment.external_id === marker(kind, start);
     return this.#authorized(workspaceId, credentials, async (ws, client) => {
       let warning: { id: number; at: number } | null = null;
+      let leftAlone = false;
       // The docs don't say whether this list includes replies, so skip any that it does.
       for await (const item of client.paginate(ws.listStoryComments(storyId, { fields: COMMENT_FIELDS, limit: 100 }))) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
@@ -238,8 +248,9 @@ export class ShortcutClient {
         if (comment.id != null && comment.parent_comment == null && own(comment, 'warn') && !(warning && warning.at <= at)) {
           warning = { id: comment.id, at };
         }
+        if (comment.parent_comment == null && own(comment, 'no-cancel-state')) leftAlone = true;
       }
-      if (!warning) return null;
+      if (!warning) return leftAlone ? 'left-alone' : null;
       const thread: Thread = { warningId: warning.id, warnedAt: warning.at, cancelNoticeAt: null, noCancelStateNotice: false, replies: [] };
       for await (const item of client.paginate(ws.listStoryCommentComments(storyId, warning.id, { fields: COMMENT_FIELDS, limit: 100 }))) {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.

@@ -72,9 +72,9 @@ const daysSince = (start: string, now: number) => Math.floor((now - Date.parse(s
 const period = (days: number) => (days === 7 ? 'a week' : days === 1 ? 'a day' : `${days} days`);
 const either = (names: string[]) => names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
 
-export function warningText(start: string, now: number, stateName: string | null, dueAt: number, graceDays: number): string {
+export function warningText(start: string, now: number, stateName: string, dueAt: number, graceDays: number): string {
   return `This Story has been in progress for ${daysSince(start, now)} days, since ${formatDate(Date.parse(start))}. ` +
-    `Slowpoke will move it to ${stateName ?? 'its cancelled state'} on ${formatDate(dueAt)}. ` +
+    `Slowpoke will move it to ${stateName} on ${formatDate(dueAt)}. ` +
     `Reply here if it's still needed and that pushes the date back ${period(graceDays)}.`;
 }
 

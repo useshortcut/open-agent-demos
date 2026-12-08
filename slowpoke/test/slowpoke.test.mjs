@@ -187,26 +187,56 @@ it('takes Canceled by default, and never a matching state that is not a done sta
   assert.deepEqual(h.shortcut.moves.map((move) => move.stateId), [6002]);
 });
 
-it('says once that the workflow has no cancel state, then leaves the Story alone', async (t) => {
+it('says once, instead of warning, that the workflow has no cancel state, then leaves the Story alone', async (t) => {
   const h = await connected(t);
   h.shortcut.member('ada');
   h.shortcut.workflows.set(600, [{ id: 6001, name: 'Doing', type: 'started' }, { id: 6002, name: 'Cancelled', type: 'unstarted' }]);
   h.shortcut.add(1, { started_at: daysAgo(22), workflow: 600, owners: ['ada'] });
   await h.cron();
   await h.drain();
-  assert.match(h.shortcut.posts[0].text, /Slowpoke will move it to its cancelled state on Dec 15, 2026\./);
-  await h.alarm();
-  assert.deepEqual(h.shortcut.posts.slice(1).map((post) => [post.parent, post.externalId, post.text]), [[h.shortcut.comments.get(1)[0].id,
+  assert.deepEqual(h.shortcut.posts.map((post) => [post.parent, post.externalId, post.text]), [[undefined,
     `slowpoke:no-cancel-state:${daysAgo(22)}`,
-    '@ada This Story has been in progress for 29 days, but its workflow has no done state named Cancelled or Canceled, so Slowpoke is leaving it as it is.']]);
+    '@ada This Story has been in progress for 22 days, but its workflow has no done state named Cancelled or Canceled, so Slowpoke is leaving it as it is.']]);
   assert.equal(h.storage.alarmAt, null);
-  for (let day = 0; day < 3; day++) {
+  for (let day = 0; day < 8; day++) {
     t.mock.timers.tick(DAY);
     await h.cron();
     assert.equal(h.storage.alarmAt, null, 'A stopped Story is never queued again');
   }
-  assert.equal(h.shortcut.posts.length, 2);
+  assert.equal(h.shortcut.posts.length, 1);
   assert.equal(h.shortcut.moves.length, 0);
+});
+
+it('reads its earlier top-level no-cancel-state note, when local state is gone', async (t) => {
+  const h = await connected(t);
+  h.shortcut.workflows.set(600, [{ id: 6001, name: 'Doing', type: 'started' }]);
+  h.shortcut.add(1, { started_at: daysAgo(40), workflow: 600 });
+  h.shortcut.comment(1, AGENT, daysAgo(5), { externalId: `slowpoke:no-cancel-state:${daysAgo(40)}` });
+  await h.cron();
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 0);
+  assert.equal(h.count('GET', /\/workflows\//), 0, 'Stopped before reading the workflow');
+  assert.equal(h.storage.alarmAt, null);
+});
+
+it('posts no cancel notice and moves nothing until the workspace grants story-write, then cancels', async (t) => {
+  const h = setup(t);
+  h.shortcut.scope = 'read comment-write';
+  await h.connect();
+  h.shortcut.add(1, { started_at: '2026-11-16T09:00:00Z' });
+  await h.cron();
+  await h.drain();
+  assert.equal(h.shortcut.posts.length, 1, 'The warning needs only Create Comments');
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 1, 'No notice claiming a move that cannot happen');
+  assert.equal(h.shortcut.moves.length, 0);
+  assert.match(JSON.stringify(h.logs), /click Activate again to grant Create Stories/);
+  h.shortcut.scope = 'read story-write comment-write';
+  await h.connect();
+  t.mock.timers.tick(DAY);
+  await h.alarm();
+  assert.equal(h.shortcut.posts.length, 2);
+  assert.deepEqual(h.shortcut.moves.map((move) => move.stateId), [5003]);
 });
 
 it('reads an earlier no-cancel-state notice from the thread, when local state is gone', async (t) => {
