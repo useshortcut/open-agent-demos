@@ -108,7 +108,7 @@ export default {
     const allowedFields = request.method !== 'GET' ? ['id'] :
       comments || replies ? ['id', 'text', 'author', 'deleted', 'external_id', 'created_at', 'parent_comment'] :
       url.pathname.endsWith('/workflow-states') ? ['id', 'type'] :
-      ['team', 'estimate', 'workflow_state', 'id', 'started', 'completed', 'archived', 'started_at', 'started_at_override'];
+      ['team', 'estimate', 'workflow_state', 'id', 'started', 'completed', 'archived', 'started_at', 'started_at_override', 'owners'];
     if (url.searchParams.get('fields').split(',').some((field) => !allowedFields.includes(field))) {
       return reject(request, 'Unknown field selection');
     }
@@ -157,7 +157,9 @@ export default {
       return Response.json({ entities: [started(131), started(132)], current_page: 2, total_pages: 2 });
     }
     const slowpokeStory = url.pathname.match(/^\/api\/v4\/acme\/stories\/(130|132)$/);
-    if (slowpokeStory) return Response.json({ entity: started(Number(slowpokeStory[1])) });
+    if (slowpokeStory) {
+      return Response.json({ entity: { ...started(Number(slowpokeStory[1])), owners: { entities: [], current_items: 0, total_items: 0 } } });
+    }
     if (url.pathname === '/api/v4/acme/stories/124') {
       return Response.json({ entity: { id: 124, team: null, estimate: 0, workflow_state: { id: 2 } } });
     }

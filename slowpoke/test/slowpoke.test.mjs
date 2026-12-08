@@ -174,16 +174,52 @@ it('retries a failing nudge up to six attempts in all, across restarts, then giv
   assert.doesNotMatch(JSON.stringify(h.logs), /private/);
 });
 
-it('handles at most ten Stories per alarm and schedules the rest', async (t) => {
+it('handles at most five Stories per alarm and schedules the rest', async (t) => {
   const h = await connected(t);
-  for (let id = 1; id <= 12; id++) h.shortcut.add(id, { started_at: daysAgo(40) });
+  for (let id = 1; id <= 7; id++) h.shortcut.add(id, { started_at: daysAgo(40) });
   await h.cron();
   await h.alarm();
-  assert.equal(h.shortcut.posts.length, 10);
+  assert.equal(h.shortcut.posts.length, 5);
   assert.notEqual(h.storage.alarmAt, null);
   await h.alarm();
-  assert.equal(h.shortcut.posts.length, 12);
+  assert.equal(h.shortcut.posts.length, 7);
   assert.equal(h.storage.alarmAt, h.shortcut.posts[0].at + 7 * DAY);
+});
+
+it('mentions the owners who are people, in the comment and in each reply', async (t) => {
+  const h = await connected(t);
+  h.shortcut.member('ada');
+  h.shortcut.member('grace');
+  h.shortcut.member('robot', { agent: { id: 'app' } });
+  h.shortcut.member('former', { disabled: true });
+  h.shortcut.member('nameless', { mention_name: null });
+  h.shortcut.add(1, { started_at: daysAgo(40), owners: ['ada'] });
+  h.shortcut.add(2, { started_at: daysAgo(40), owners: ['ada', 'grace'] });
+  h.shortcut.add(3, { started_at: daysAgo(40) });
+  h.shortcut.add(4, { started_at: daysAgo(40), owners: ['robot'] });
+  h.shortcut.add(5, { started_at: daysAgo(40), owners: ['robot', 'former', 'nameless', 'gone', 'grace'] }); // 'gone' is a 404
+  await h.cron();
+  await h.drain();
+  const prefixes = () => h.shortcut.posts.map((post) => [post.storyId, post.text.slice(0, post.text.search(/This Story|Still in progress/))]);
+  assert.deepEqual(prefixes(), [[1, '@ada '], [2, '@ada @grace '], [3, ''], [4, ''], [5, '@grace ']]);
+  assert.equal(h.count('GET', /\/members\/ada$/), 1, 'Two Stories that share an owner read it once per alarm');
+
+  await h.alarm();
+  assert.deepEqual(prefixes().slice(5), [[1, '@ada '], [2, '@ada @grace '], [3, ''], [4, ''], [5, '@grace ']]);
+  assert.ok(h.shortcut.posts.slice(5).every((post) => /Still in progress/.test(post.text)));
+  assert.equal(h.count('GET', /\/members\/ada$/), 2, 'A later alarm reads members again');
+});
+
+it('mentions at most five owners, and takes them from the Story as it is at the alarm', async (t) => {
+  const h = await connected(t);
+  const owners = ['o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7'];
+  for (const id of owners) h.shortcut.member(id);
+  const story = h.shortcut.add(1, { started_at: daysAgo(40), owners: owners.slice(0, 6) });
+  await h.cron();
+  story.owners.entities.unshift({ id: 'o7' }); // added between the sweep and the alarm
+  await h.drain();
+  assert.match(h.shortcut.posts[0].text, /^@o7 @o1 @o2 @o3 @o4 This Story/);
+  assert.equal(h.count('GET', /\/members\//), 5);
 });
 
 for (const name of ['STALE_AFTER_DAYS', 'FOLLOW_UP_DAYS']) {

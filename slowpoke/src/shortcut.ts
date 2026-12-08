@@ -44,6 +44,20 @@ export type Story = {
   started_at_override: string | null;
 };
 
+// The search leaves owners out: the alarm takes them from its own re-read.
+const STORY_WITH_OWNERS_FIELDS = `${STORY_FIELDS},owners`;
+// A nested list whose inline page may not hold every owner; Slowpoke mentions only the first few anyway.
+export type StoryWithOwners = Story & { owners: { entities: { id: string }[] } };
+
+// `owners` can't tell a person from an agent; the member record can. `agent` is null for a person.
+const MEMBER_FIELDS = 'id,agent,mention_name,disabled';
+export type Member = {
+  id: string;
+  agent: object | null;
+  mention_name: string | null;
+  disabled: boolean;
+};
+
 // v4 lists deleted comments "with minimal information": `deleted` is true and the id may be null.
 const COMMENT_FIELDS = 'id,author,deleted,created_at,parent_comment';
 type StoryComment = {
@@ -160,17 +174,28 @@ export class ShortcutClient {
   }
 
   /** The Story as it is now, or null when it was deleted or this agent cannot see it. */
-  async getStory(workspaceId: string, credentials: Credentials, storyId: number): Promise<Story | null> {
+  async getStory(workspaceId: string, credentials: Credentials, storyId: number): Promise<StoryWithOwners | null> {
     try {
-      const { entity } = await this.#authorized(workspaceId, credentials, (ws) => ws.getStory(storyId, { fields: STORY_FIELDS }));
+      const { entity } = await this.#authorized(workspaceId, credentials, (ws) => ws.getStory(storyId, { fields: STORY_WITH_OWNERS_FIELDS }));
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
-      return entity as Story;
+      return entity as StoryWithOwners;
     } catch (error) {
       if (error instanceof ShortcutApiError && error.status === 404) return null;
       throw error;
     }
   }
 
+  /** The member, or null when it was deleted or this agent cannot see it. */
+  async getMember(workspaceId: string, credentials: Credentials, memberId: string): Promise<Member | null> {
+    try {
+      const { entity } = await this.#authorized(workspaceId, credentials, (ws) => ws.getMember(memberId, { fields: MEMBER_FIELDS }));
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the type names the fields the call requested, which the library types as optional.
+      return entity as Member;
+    } catch (error) {
+      if (error instanceof ShortcutApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
 
   /**
    * This agent's thread on the Story for the stint that began at `since`: its

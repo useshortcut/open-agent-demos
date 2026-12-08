@@ -1,4 +1,4 @@
-import type { Story } from './shortcut';
+import type { Member, Story } from './shortcut';
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -28,6 +28,15 @@ export function isStale(story: Story, now: number, days: number): boolean {
 /** When the next follow-up is due, given when Slowpoke last posted in its thread. */
 export function followUpAt(lastPostedAt: number, days: number): number {
   return lastPostedAt + days * DAY_MS;
+}
+
+/**
+ * `@handle ` for each owner to alert: a person (not an agent), not disabled,
+ * with an @-handle. Null stands for an owner who could not be found.
+ */
+export function mentionPrefix(owners: (Member | null)[]): string {
+  return owners.flatMap((member) =>
+    member && member.agent === null && !member.disabled && member.mention_name ? [`@${member.mention_name} `] : []).join('');
 }
 
 function elapsed(start: string, now: number): { days: number; since: string } {

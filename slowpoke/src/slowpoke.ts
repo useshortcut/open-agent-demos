@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
-import { ShortcutApiError, ShortcutClient, type Credentials } from './shortcut';
-import { commentText, followUpAt, inProgress, isStale, parseDays, replyText, storyStart } from './stale';
+import { ShortcutApiError, ShortcutClient, type Credentials, type Member } from './shortcut';
+import { commentText, followUpAt, inProgress, isStale, mentionPrefix, parseDays, replyText, storyStart } from './stale';
 
 export type Env = {
   SLOWPOKE: DurableObjectNamespace<Slowpoke>;
@@ -30,11 +30,13 @@ export function readSettings(env: Env): Settings | null {
 
 // One initial attempt plus five retries.
 const MAX_ATTEMPTS = 6;
+// Each post mentions at most this many owners, so it reads at most this many members.
+const OWNERS_PER_STORY = 5;
 // Workers on the free plan allow 50 subrequests per invocation. A Story costs
 // up to four (read it, list its comments, list the thread's replies, post),
-// one page each, plus a possible token refresh: 10 × (4 + 1) = 50 at most.
-// One alarm takes ten and leaves the rest for the next.
-const STORIES_PER_ALARM = 10;
+// one page each, plus one member read per owner and a possible token refresh:
+// 5 × (4 + 5 + 1) = 50 at most. One alarm takes five and leaves the rest for the next.
+const STORIES_PER_ALARM = 5;
 
 type Nudge = {
   workspace_id: string;
@@ -155,14 +157,16 @@ export class Slowpoke extends DurableObject<Env> {
           "SELECT workspace_id, story_id, started_at, attempts FROM nudges WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT ?",
           Date.now(), STORIES_PER_ALARM).toArray();
         const workspaces = new Map(this.workspaces().map(({ id, credentials }) => [id, credentials]));
-        for (const nudge of due) await this.attempt(nudge, workspaces.get(nudge.workspace_id), settings.followUpDays);
+        // Members read in this run, by workspace and id; null when not found. Never stored.
+        const members = new Map<string, Member | null>();
+        for (const nudge of due) await this.attempt(nudge, workspaces.get(nudge.workspace_id), settings.followUpDays, members);
       } finally {
         await this.schedule();
       }
     });
   }
 
-  private async attempt(nudge: Nudge, credentials: Credentials | undefined, followUpDays: number) {
+  private async attempt(nudge: Nudge, credentials: Credentials | undefined, followUpDays: number, members: Map<string, Member | null>) {
     const key = [nudge.workspace_id, nudge.story_id, nudge.started_at];
     const set = (assignments: string, ...values: (string | number | null)[]) =>
       this.sql.exec(`UPDATE nudges SET ${assignments} WHERE workspace_id = ? AND story_id = ? AND started_at = ?`, ...values, ...key);
@@ -185,17 +189,29 @@ export class Slowpoke extends DurableObject<Env> {
         console.log('Slowpoke skipped a Story no longer stale', log);
         return;
       }
+      // Owners come from this re-read, not the search. Each is a member read:
+      // `owners` can't tell an agent from a person, and with no webhook
+      // delivery there is no @-handle to take.
+      const mentions = async () => {
+        const owners: (Member | null)[] = [];
+        for (const { id } of story.owners.entities.slice(0, OWNERS_PER_STORY)) {
+          const cached = `${nudge.workspace_id}:${id}`;
+          if (!members.has(cached)) members.set(cached, await this.client.getMember(nudge.workspace_id, credentials, id));
+          owners.push(members.get(cached) ?? null);
+        }
+        return mentionPrefix(owners);
+      };
       // The thread is read right before every post, so a rerun posts nothing twice.
       const thread = await this.client.findThread(nudge.workspace_id, credentials, nudge.story_id, nudge.started_at);
       // Shortcut stamps a comment while handling the post, so the time after
       // the response is never earlier than its created_at: no early wake-up.
       let lastPostedAt: number;
       if (!thread) {
-        await this.client.postComment(nudge.workspace_id, credentials, nudge.story_id, commentText(nudge.started_at, Date.now()));
+        await this.client.postComment(nudge.workspace_id, credentials, nudge.story_id, await mentions() + commentText(nudge.started_at, Date.now()));
         lastPostedAt = Date.now();
         console.log('Slowpoke nudged a Story', log);
       } else if (Date.now() >= followUpAt(thread.lastPostedAt, followUpDays)) {
-        await this.client.postComment(nudge.workspace_id, credentials, nudge.story_id, replyText(nudge.started_at, Date.now()), thread.rootId);
+        await this.client.postComment(nudge.workspace_id, credentials, nudge.story_id, await mentions() + replyText(nudge.started_at, Date.now()), thread.rootId);
         lastPostedAt = Date.now();
         console.log('Slowpoke followed up on a Story', log);
       } else {

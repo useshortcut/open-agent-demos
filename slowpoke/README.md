@@ -2,13 +2,13 @@
 
 A Shortcut agent that comments on Stories that have been **in progress for more than four weeks**:
 
-> This Story has been in progress for 41 days, since Oct 28, 2026. If it's still moving, a quick update here helps; if it's stuck, consider splitting it or noting what's blocking it.
+> @ada This Story has been in progress for 41 days, since Oct 28, 2026. If it's still moving, a quick update here helps; if it's stuck, consider splitting it or noting what's blocking it.
 
 Then, **every week** while the Story stays in progress, it replies in that comment's thread:
 
-> Still in progress: 48 days since Oct 28, 2026.
+> @ada Still in progress: 48 days since Oct 28, 2026.
 
-It never changes the Story. The comment notifies the Story's followers, which include its owners and requester by default, so it mentions no one. For agents that react to webhooks, see [Team Cop](../team-cop) and [Estimate Guardian](../estimate-guardian). For the platform itself, see [docs/open-agents.md](../docs/open-agents.md).
+It never changes the Story. Each comment and reply starts by @-mentioning the Story's owners who are people, so they get an alert. Owners that are agents or disabled members are left out, and a Story with no such owner gets the text alone. The comment also notifies the Story's followers, which include its requester by default. For agents that react to webhooks, see [Team Cop](../team-cop) and [Estimate Guardian](../estimate-guardian). For the platform itself, see [docs/open-agents.md](../docs/open-agents.md).
 
 ## How it works
 
@@ -21,7 +21,8 @@ Time passing sends no webhook, so a Cloudflare Cron Trigger drives Slowpoke inst
 - After each check the Story stays queued, due again `FOLLOW_UP_DAYS` days after Slowpoke's latest comment in the thread. The daily search drops it once it is no longer stale, and so does the alarm if it sees the change first.
 - If someone deletes Slowpoke's first comment, the next check starts a new thread.
 - If restarting a Story resets its start, the new start gets its own thread once it is stale. If not, the Story keeps one thread.
-- One alarm handles at most ten Stories and schedules the rest. The Workers free plan allows 50 subrequests per invocation, and each Story takes up to four (read it, list its comments, list the thread's replies, post) plus a possible token refresh.
+- Before it posts, Slowpoke reads the member record of each owner on the re-read Story, up to five. Agents built on webhooks take an @-handle from the delivery's actor, but Slowpoke has no delivery, and a Story's `owners` list can't tell a person from an agent. Each alarm reads a member once, however many Stories share it, and keeps nothing.
+- One alarm handles at most five Stories and schedules the rest. The Workers free plan allows 50 subrequests per invocation. Each Story takes up to four (read it, list its comments, list the thread's replies, post), five member reads, and a possible token refresh.
 - A failed check is retried up to five times with backoff. After that the Story stays in SQLite with no further alarms, so it gets no more follow-ups for that start. A later sweep does not reset that cap.
 - If one workspace's search fails, Slowpoke logs the failure and leaves that workspace's queue unchanged. The other workspaces still run.
 - Slowpoke is TypeScript on one SQLite Durable Object, with no Hono and no KV. It uses `@shortcut/client` for API calls, pagination, and token refresh through its `refresh.run` callback.
@@ -95,7 +96,7 @@ npm run test:runtime
 npm run deploy:check
 ```
 
-The tests cover the stale rule and its threshold, the start override, one thread per start across runs and restarts, which existing comments count, weekly replies and the comment that sets their clock, a deleted first comment, search pagination and a failed page, Stories that change or finish between checks, the retry cap, the ten-Story batch, bad settings, token refresh, and the OAuth callback. `test:runtime` runs the real cron handler in local `workerd`, including a threaded reply. The deploy check bundles the Worker without publishing it.
+The tests cover the stale rule and its threshold, the start override, one thread per start across runs and restarts, which existing comments count, weekly replies and the comment that sets their clock, a deleted first comment, which owners are mentioned and the five-owner cap, search pagination and a failed page, Stories that change or finish between checks, the retry cap, the five-Story batch, bad settings, token refresh, and the OAuth callback. `test:runtime` runs the real cron handler in local `workerd`, including a threaded reply. The deploy check bundles the Worker without publishing it.
 
 ## Logging
 

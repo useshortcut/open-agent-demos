@@ -32,6 +32,8 @@ function mockShortcut(requests) {
     stories: new Map(),
     // id -> [{ id, author: { id }, deleted, created_at, parent_comment }], replies included
     comments: new Map(),
+    // id -> { id, agent, mention_name, disabled }
+    members: new Map(),
     pageSize: 100,
     failSearchPage: null, // 2 fails the second page
     fail: {}, // 'getStory' | 'post' | 'comments' -> HTTP status, every time
@@ -39,8 +41,12 @@ function mockShortcut(requests) {
     tokens: 0,
     posts: [],
   };
-  const story = (fields) => ({ completed: false, archived: false, started: true, started_at_override: null, ...fields });
+  // `owners` is a list of member ids here, and the nested list v4 returns in the Story.
+  const story = ({ owners = [], ...fields }) => ({ completed: false, archived: false, started: true, started_at_override: null,
+    owners: { entities: owners.map((id) => ({ id })) }, ...fields });
   s.add = (id, fields) => { s.stories.set(id, story({ id, ...fields })); return s.stories.get(id); };
+  // A person with the @-handle `id`, unless the fields say otherwise.
+  s.member = (id, fields = {}) => s.members.set(id, { id, agent: null, mention_name: id, disabled: false, ...fields });
   // Returns the new comment's id. A deleted comment lists with a null id.
   s.comment = (storyId, author, createdAt, { deleted = false, parent = null } = {}) => {
     const list = s.comments.get(storyId) ?? [];
@@ -77,6 +83,11 @@ function mockShortcut(requests) {
       const more = page * s.pageSize < all.length;
       return json({ entities, current_page: page, total_pages: Math.max(1, Math.ceil(all.length / s.pageSize)),
         ...(more ? { next_page_url: `${API}/api/v4/acme/stories/search?cursor=${page + 1}&fields=${fields}` } : {}) });
+    }
+    const member = url.pathname.match(/^\/api\/v4\/acme\/members\/([^/]+)$/);
+    if (member) {
+      const found = s.members.get(decodeURIComponent(member[1]));
+      return found ? json({ entity: found }) : json({ message: 'Not found' }, 404);
     }
     const match = url.pathname.match(/^\/api\/v4\/acme\/stories\/(\d+)(\/comments(?:\/(\d+)\/comments)?)?$/);
     assert.ok(match, `unexpected request ${method} ${url.pathname}`);
