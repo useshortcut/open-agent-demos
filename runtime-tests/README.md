@@ -14,9 +14,9 @@ real entrypoint and runs it in local `workerd` through Miniflare, using the demo
 Wrangler compatibility date/flags, KV bindings, and Durable Object classes and
 SQLite migrations. A test-only entrypoint additionally awaits work registered
 with `waitUntil`, so asynchronous effects finish before assertions run.
-For Team Cop, the test entrypoint subclasses its real coordinator only to expose
-a fixed read-only SQL completion query to the harness; its constructor, database,
-delivery logic, and alarm handler are unchanged. No test route is shipped in the
+For Team Cop and Slowpoke, the test entrypoint subclasses the real coordinator
+only to expose a fixed read-only SQL completion query to the harness; its
+constructor, database, delivery or sweep logic, and alarm handler are unchanged. No test route is shipped in the
 deployment bundle.
 
 All credentials and OAuth codes are synthetic. No Cloudflare login, API token,
@@ -31,9 +31,9 @@ Cloudflare accounts.
 
 Coverage includes:
 
-- Every demo: native OAuth fetch and credential storage, signed validation
-  acceptance, and invalid-signature rejection. The three comment-posting demos
-  also cover API field selection and opaque cursors.
+- Every demo: native OAuth fetch and credential storage. Every demo with a
+  webhook: signed validation acceptance and invalid-signature rejection. The
+  four comment-posting demos also cover API field selection and opaque cursors.
 - Estimate Guardian: a zero-point Estimate is accepted; an unset Estimate causes a
   comment before state revert, then an existing warning suppressing a
   second comment and revert while the Story still appears started.
@@ -53,6 +53,11 @@ Coverage includes:
 - Team Cop: actual SQLite storage and scheduled alarm processing, completion
   receipts across object eviction, and a new Story event finding an existing
   comment rather than posting another reminder.
+- Slowpoke: no webhook (`/webhook` is a 404). The real cron handler, dispatched
+  through Miniflare, pages a two-page search and comments once on the Story
+  started in 2020, not on the one started just now. After object eviction a
+  second run posts nothing and makes no Story request. The Worker's `[vars]`
+  come from its `wrangler.toml`.
 
 Polling is bounded and waits for durable completion, not just an observed POST.
 The full test also has a deadline and disposes the runtime on failure. The mock

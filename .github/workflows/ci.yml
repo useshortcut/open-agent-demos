@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        demo: [claude-bridge, devin-bridge, estimate-guardian, openai-bridge, quote-agent, team-cop]
+        demo: [claude-bridge, devin-bridge, estimate-guardian, openai-bridge, quote-agent, slowpoke, team-cop]
     defaults:
       run:
         working-directory: ${{ matrix.demo }}
