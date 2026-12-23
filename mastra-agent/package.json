@@ -19,7 +19,7 @@
     "@shortcut/chat-sdk-adapter": "file:../chat-sdk-adapter",
     "@shortcut/client": "^3.6.0",
     "chat": "^4.45.0",
-    "hono": "^4.13.23",
+    "hono": "^4.13.28",
     "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },
